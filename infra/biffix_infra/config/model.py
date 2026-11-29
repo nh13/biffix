@@ -36,8 +36,8 @@ class QueueVolume(TypedDict):
 
 
 class QueuePricing(TypedDict):
-    """What the cost estimator needs of a queue (`DeployConfig.queue_pricing`), as the reconcile
-    Lambda reads it from `BIFFIX_QUEUE_PRICING`."""
+    """What the cost estimator needs of a queue (`DeployConfig.queue_pricing`), which the reconcile
+    Lambda reads from `BIFFIX_QUEUE_PRICING` (written grouped by `compact_queue_env`)."""
 
     capacity: str
     volume: QueueVolume
@@ -179,7 +179,7 @@ class DeployConfig(DeployNames):
         volume (a queue without an override gets a 30 GB gp3 root, see ComputeStack). IOPS and
         throughput appear only above gp3's free baseline, which costs nothing extra and which the
         reconcile Lambda assumes when they are absent: the value rides in a Lambda environment
-        capped at 4 KB, one entry per queue-class."""
+        capped at 4 KB (`compact_queue_env` writes each distinct pricing once, with its queues)."""
 
         def volume(qc: QueueClass) -> QueueVolume:
             v: QueueVolume = {"gb": qc.ebs_gb or DEFAULT_ROOT_VOLUME_GB}

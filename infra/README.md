@@ -442,8 +442,9 @@ Never use it to apply an upgrade: a release can change the backend and the build
 together (the image-build script reports a Dockerfile build's target and build args back to the
 backend), so deploy an upgrade with a full `deploy.sh` run (no `--stack`), not `--stack biffix-<tenant>-api` alone.
 Nor to add, rename or remove a `queue_classes` entry: the ingest stack carries the Batch event
-rule (one exact queue ARN per entry) and the reconcile Lambda's per-queue pricing map
-(`BIFFIX_QUEUE_PRICING`), both fixed at synth. With only compute and api deployed, the new
+rule (one exact queue ARN per entry) and the reconcile Lambda's queue pricing
+(`BIFFIX_QUEUE_PRICING`, each distinct capacity and root volume with its queues), both fixed at
+synth. With only compute and api deployed, the new
 queue's jobs run but their state changes do not reach biffix; from some 15 to 20 minutes after
 submit the reconcile backstop fills in what DescribeJobs reports for each job (its start and host
 once Batch has a start time, its end once the job has stopped; a running job is described again

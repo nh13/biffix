@@ -86,6 +86,10 @@ class IngestPipeline(Construct):
             # rows without cross-writer locking, so concurrent invocations would race. Pin
             # the writer to one concurrent execution.
             reserved_concurrent_executions=1,
+            # Full queue names and no `BIFFIX_QUEUE_PREFIX` (read as empty): the list is short, and
+            # an earlier writer binary under short names would file every coordinator event as a
+            # task's without failing, where the reconcile Lambda's environment is the one that
+            # outgrows 4 KB (`compact_queue_env`).
             environment={"BIFFIX_COORDINATOR_QUEUES": ",".join(coordinator_queue_names)},
         )
         wire_db(self.function, db, db_secret)

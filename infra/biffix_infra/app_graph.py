@@ -172,6 +172,7 @@ def build_stacks(
         vpc=network.vpc,
         db=persistence.db,
         db_secret=persistence.db_secret,
+        queue_prefix=config.queue_name_prefix,
         coordinator_queue_names=coordinator_queue_names,
         worker_queue_names=worker_queue_names,
         api_readyz_url=config.api_readyz_url,
