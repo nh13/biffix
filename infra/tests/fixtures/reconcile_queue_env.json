@@ -1,0 +1,6 @@
+{
+  "BIFFIX_COORDINATOR_QUEUES": "coordinator,single-8xl",
+  "BIFFIX_QUEUE_PREFIX": "biffix-t-",
+  "BIFFIX_QUEUE_PRICING": "[{\"capacity\":\"on_demand\",\"queues\":[\"single-8xl\"],\"volume\":{\"gb\":100}},{\"capacity\":\"on_demand\",\"queues\":[\"coordinator\"],\"volume\":{\"gb\":30}},{\"capacity\":\"spot\",\"queues\":[\"biffix-t-gpu\"],\"volume\":{\"gb\":1000,\"iops\":16000,\"throughput\":1000}},{\"capacity\":\"spot\",\"queues\":[\"arch-c7a\",\"cpu-spot\"],\"volume\":{\"gb\":300,\"throughput\":500}}]",
+  "BIFFIX_WORKER_QUEUES": "cpu-spot,arch-c7a,biffix-t-gpu"
+}

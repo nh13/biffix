@@ -33,6 +33,73 @@ if TYPE_CHECKING:
 TICK_SCHEDULE = events.Schedule.cron(minute="0/5")
 
 
+def short_queue_names(prefix: str, queues: list[str]) -> str:
+    """`queues` as the reconcile Lambda's queue-list variables carry them: comma-separated, each by
+    its name after the deploy's queue-name `prefix` (`BIFFIX_QUEUE_PREFIX`, set beside them), which
+    the Lambda prefixes back (`crates/biffix-ingest/src/config.rs`). Lambda allows 4 KB for all of
+    a function's variables together, and the full names repeat the prefix once per queue-class."""
+
+    def short(queue: str) -> str:
+        if not queue.startswith(prefix):
+            raise ValueError(f"queue {queue!r} is not named after the deploy's prefix {prefix!r}")
+        return queue[len(prefix) :]
+
+    return ",".join(map(short, queues))
+
+
+# The most bytes the reconcile Lambda's queue variables (names and values) may take: Lambda allows
+# 4 KB for all of a function's variables together, and the others (queue URLs, the database
+# secret, the readiness URL, the cache buckets, a few settings) take about 1 KB.
+QUEUE_ENV_BUDGET = 3000
+
+
+def compact_queue_env(
+    prefix: str,
+    coordinator_queue_names: list[str],
+    worker_queue_names: list[str],
+    queue_pricing: dict[str, QueuePricing] | None,
+) -> dict[str, str]:
+    """The reconcile Lambda's queue variables, compact: Lambda allows 4 KB for all of a
+    function's variables together, and these grow with every queue-class (23 of them once reached
+    4388 bytes, and the deploy rolled back). Every queue is named once, after the shared `prefix`
+    (`BIFFIX_QUEUE_PREFIX`, see `short_queue_names`), and the pricing lists each distinct capacity
+    and root volume once, with the queues that have it (`BIFFIX_QUEUE_PRICING`, a JSON array). The
+    Lambda prefixes every name back (`crates/biffix-ingest/src/config.rs`); it also reads the
+    earlier shape (full names, pricing keyed by queue, no prefix), but an earlier Lambda cannot
+    read this one, so the two are deployed from one release.
+
+    Refuses, at synth, a config whose queue variables exceed `QUEUE_ENV_BUDGET`, rather than let
+    the deploy fail in CloudFormation: queue-classes that price alike cost little more than their
+    short names, but each distinct capacity and volume adds a group of its own."""
+    env = {
+        "BIFFIX_QUEUE_PREFIX": prefix,
+        "BIFFIX_COORDINATOR_QUEUES": short_queue_names(prefix, coordinator_queue_names),
+        "BIFFIX_WORKER_QUEUES": short_queue_names(prefix, worker_queue_names),
+    }
+    if queue_pricing:
+
+        def compact(value: object) -> str:
+            return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+        groups: dict[str, tuple[QueuePricing, list[str]]] = {}
+        for queue, pricing in queue_pricing.items():
+            groups.setdefault(compact(pricing), (pricing, []))[1].append(queue)
+        env["BIFFIX_QUEUE_PRICING"] = compact(
+            [
+                {**pricing, "queues": short_queue_names(prefix, sorted(queues)).split(",")}
+                for _, (pricing, queues) in sorted(groups.items())
+            ]
+        )
+    size = sum(len(name) + len(value) for name, value in env.items())
+    if size > QUEUE_ENV_BUDGET:
+        raise ValueError(
+            f"the reconcile Lambda's queue variables take {size} bytes, more than "
+            f"{QUEUE_ENV_BUDGET} of Lambda's 4 KB: give fewer queue-classes their own capacity "
+            "and root volume (queue-classes that share them cost little), or fewer queue-classes"
+        )
+    return env
+
+
 class Reconcile(Construct):
     """The reconcile Lambda (`function`, running `code`; this construct's default child), run
     every 5 minutes (hourly while the tenant is idle, `TICK_SCHEDULE`): it polls stale attempts
@@ -50,6 +117,7 @@ class Reconcile(Construct):
         db: rds.DatabaseCluster,
         db_secret: secretsmanager.ISecret,
         ingest: IngestPipeline,
+        queue_prefix: str,
         coordinator_queue_names: list[str],
         worker_queue_names: list[str],
         api_readyz_url: str | None,
@@ -70,8 +138,9 @@ class Reconcile(Construct):
             logs_id="Logs",
             reserved_concurrent_executions=1,
             environment={
-                "BIFFIX_COORDINATOR_QUEUES": ",".join(coordinator_queue_names),
-                "BIFFIX_WORKER_QUEUES": ",".join(worker_queue_names),
+                **compact_queue_env(
+                    queue_prefix, coordinator_queue_names, worker_queue_names, queue_pricing
+                ),
                 "BIFFIX_INGEST_QUEUE_URL": ingest.queue.queue_url,
                 "BIFFIX_INGEST_DLQ_URL": ingest.dlq.queue_url,
             },
@@ -127,13 +196,6 @@ class Reconcile(Construct):
         # Outside us-east-1 (whose list prices are checked in) it reads the region's on-demand and
         # gp3 list prices from the AWS Pricing API, which supports no resource-level scoping.
         fn.add_to_role_policy(iam.PolicyStatement(actions=["pricing:GetProducts"], resources=["*"]))
-        if queue_pricing:
-            # Compact (no separator spaces, and no volume field at gp3's free baseline): one entry
-            # per queue-class, and Lambda allows 4 KB for all of a function's variables together.
-            fn.add_environment(
-                "BIFFIX_QUEUE_PRICING",
-                json.dumps(queue_pricing, sort_keys=True, separators=(",", ":")),
-            )
         self._sweeps(projects, intermediates_retention_days, snakemake_cache_days)
         # The status page's `alarms` component: the probe lists this deploy's alarms in ALARM (by
         # name prefix). DescribeAlarms filtered by prefix is not authorized against alarm ARNs (a

@@ -80,8 +80,10 @@ pub fn az_region(az: &str) -> Option<&str> {
     None
 }
 
-/// A gp3 root volume, as a queue-class launch template configures it.
+/// A gp3 root volume, as a queue-class launch template configures it. Unknown fields are refused,
+/// so a misspelled `iops` or `throughput` is not read as gp3's free baseline.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VolumeSpec {
     pub gb: f64,
     #[serde(default)]
