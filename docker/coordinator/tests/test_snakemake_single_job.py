@@ -913,7 +913,9 @@ def test_older_snakemake_resources_get_the_host_cap_and_full_defaults(
     capped, and bare defaults become Snakemake's full ones."""
     from types import SimpleNamespace
 
+    # The submodule itself, so `snakemake.resources` exists to replace whichever tests ran first.
     import snakemake
+    import snakemake.resources
 
     class DefaultResources:
         def __init__(self, args: list[str] | None = None) -> None:
