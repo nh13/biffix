@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.0] - 2026-11-29
+
+### Features
+
+- Allow spot single-job queue-classes ([#115](https://github.com/nh13/biffix/pull/115))
+
+
 ## [0.5.0] - 2026-11-28
 
 ### Features
