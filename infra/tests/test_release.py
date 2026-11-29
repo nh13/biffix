@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 from aws_cdk import aws_lambda as lambda_
 
 from biffix_infra import lambda_artifacts, paths, release
@@ -375,3 +376,24 @@ def test_the_workflow_publishes_the_assets_fetch_reads() -> None:
         assert f"dist/{name}" in WORKFLOW
     assert f"schema: {release.MANIFEST_SCHEMA}," in WORKFLOW
     assert f'lambda_architecture: "{release.LAMBDA_ARCHITECTURE}"' in WORKFLOW
+
+
+def _rust_cache_inputs(workflow: str, job: str) -> tuple[dict[str, str], dict[str, str]]:
+    """A job's CARGO_*/RUST* environment (the workflow's, then the job's) and its rust-cache step's
+    inputs: what rust-cache builds its key from, besides the toolchain and the lockfiles."""
+    doc = yaml.safe_load((REPO_ROOT / ".github/workflows" / workflow).read_text())
+    env = {**doc.get("env", {}), **doc["jobs"][job].get("env", {})}
+    keyed = {k: str(v) for k, v in env.items() if k.startswith(("CARGO", "RUST"))}
+    (step,) = (
+        s for s in doc["jobs"][job]["steps"] if s.get("uses", "").startswith("Swatinem/rust-cache@")
+    )
+    return keyed, step.get("with", {})
+
+
+def test_the_release_ui_job_restores_ci_s_ui_cache() -> None:
+    """release.yml's ui job builds `biffix-openapi` from the cache ci.yml's ui job saves on main,
+    which it finds only under the same key: the same shared key and CARGO_* environment."""
+    ci_env, ci_cache = _rust_cache_inputs("ci.yml", "ui")
+    release_env, release_cache = _rust_cache_inputs("release.yml", "ui")
+    assert release_env == ci_env
+    assert release_cache["shared-key"] == ci_cache["shared-key"]
