@@ -79,6 +79,26 @@ fn a_queued_job_is_timed_at_its_creation_else_at_the_envelope() {
 }
 
 #[test]
+fn a_zero_status_time_is_timed_at_the_envelope_not_the_epoch() {
+    // Batch writes zero for a time it does not have yet (DescribeJobs answers `startedAt: 0` for a
+    // job that has not started): a zero status time falls back to the envelope, as a missing one
+    // does, for each status's own field.
+    for (status, field) in
+        [("STARTING", "startedAt"), ("FAILED", "stoppedAt"), ("RUNNABLE", "createdAt")]
+    {
+        // A negative time is no time either.
+        for millis in [0_i64, -5] {
+            let ev = serde_json::json!({
+                "time": "2026-09-12T04:12:31Z",
+                "detail": {"jobId": "job-1", "jobQueue": "q/biffix-dev-cpu-spot",
+                           "status": status, field: millis},
+            });
+            assert_eq!(job_event(&ev).ts.as_micros(), 1_789_186_351_000_000, "{status} {millis}");
+        }
+    }
+}
+
+#[test]
 fn worker_running_without_container_instance_has_no_instance_id() {
     let ev = serde_json::json!({
         "time": "2026-09-12T04:12:31Z",
@@ -149,6 +169,10 @@ fn missing_time_is_malformed_not_epoch_zero() {
         "detail": {"jobId": "job-1", "jobQueue": "q/x", "status": "SUCCEEDED", "container": {"exitCode": 0}}
     });
     assert!(matches!(decode_batch(&ev, &ctx()), Err(DecodeError::Malformed(_))));
+    // A zero status time is no time, so it does not stand in for the missing `time` either.
+    let mut zero = ev.clone();
+    zero["detail"]["stoppedAt"] = serde_json::json!(0);
+    assert!(matches!(decode_batch(&zero, &ctx()), Err(DecodeError::Malformed(_))));
 }
 
 #[test]

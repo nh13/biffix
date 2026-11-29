@@ -11,6 +11,7 @@
 //! crate.
 
 use super::decode::RequestedResources;
+use super::execution::present_time;
 use crate::event::RunEvent;
 use crate::ids::BatchJobId;
 use crate::time::Timestamp;
@@ -115,23 +116,27 @@ pub fn started_run_event(job: &DescribedStartedJob) -> RunEvent {
 }
 
 /// The job-level time, else the newest attempt's: the fallback a DescribeJobs start and terminal
-/// time share.
+/// time share. Only a time [`present_time`] keeps counts: DescribeJobs writes zero for one it does
+/// not have yet (a queued job's `startedAt`, the `stoppedAt` of a job cancelled before it ran),
+/// and a zero taken as a time made every job queued past the reconcile's stale cutoff read as
+/// started at the epoch.
 fn job_else_newest_attempt<I: IntoIterator<Item = Option<i64>>>(
     job: Option<i64>,
     attempts: I,
 ) -> Option<i64> {
-    job.or_else(|| attempts.into_iter().flatten().max())
+    present_time(job).or_else(|| attempts.into_iter().filter_map(present_time).max())
 }
 
 /// The source time of a terminal DescribeJobs result, in epoch milliseconds.
 ///
 /// AWS documents `stoppedAt` as the moment the job went from RUNNING to a terminal state, so a job
-/// that failed or was cancelled before it ran (from SUBMITTED/RUNNABLE) has none — and never gets
-/// one, so waiting for it would defer that terminal forever. The fallback is the latest attempt's
-/// `stoppedAt` (a retried job's earlier attempt may have run), else `poll_millis`, the moment the
-/// reconciler saw the job terminal. `createdAt`/`startedAt` are not used: they precede the job's
-/// own lifecycle facts in the log, and a terminal sorted before them would fold out of order. The
-/// dedup key ignores the time, so a later poll's different fallback collapses onto the same event.
+/// that failed or was cancelled before it ran (from SUBMITTED/RUNNABLE) has none (DescribeJobs
+/// answers zero), and never gets one, so waiting for it would defer that terminal forever. The
+/// fallback is the latest attempt's `stoppedAt` (a retried job's earlier attempt may have run),
+/// else `poll_millis`, the moment the reconciler saw the job terminal. `createdAt`/`startedAt` are
+/// not used: they precede the job's own lifecycle facts in the log, and a terminal sorted before
+/// them would fold out of order. The dedup key ignores the time, so a later poll's different
+/// fallback collapses onto the same event.
 pub fn terminal_time_millis(
     stopped_at: Option<i64>,
     attempt_stopped_at: impl IntoIterator<Item = Option<i64>>,
@@ -141,7 +146,8 @@ pub fn terminal_time_millis(
 }
 
 /// The start DescribeJobs reports, in epoch milliseconds: the job's `startedAt`, else the newest
-/// attempt's. `None` when Batch reports no start; a time is never made up for one.
+/// attempt's. `None` when Batch reports no start (absent or zero); a time is never made up for
+/// one.
 pub fn start_time_millis<I: IntoIterator<Item = Option<i64>>>(
     started_at: Option<i64>,
     attempt_started_at: I,
@@ -280,6 +286,23 @@ mod tests {
         // Cancelled from RUNNABLE: it never ran, so no stoppedAt ever appears; not deferred.
         assert_eq!(terminal_time_millis(None, [None], 100), 100);
         assert_eq!(terminal_time_millis(None, [], 100), 100);
+        // DescribeJobs writes zero for a time it does not have yet (the AWS CLI shows it as
+        // null): not the epoch, so the attempt's, else the poll's.
+        assert_eq!(terminal_time_millis(Some(0), [Some(0)], 100), 100);
+        assert_eq!(terminal_time_millis(Some(0), [Some(7), Some(0)], 100), 7);
+    }
+
+    #[test]
+    fn a_zero_start_is_no_start() {
+        // A job still queued (SUBMITTED, PENDING, RUNNABLE, STARTING) has `startedAt` 0 in
+        // DescribeJobs: no start, or the job would read as running from 1970.
+        assert_eq!(start_time_millis(Some(0), []), None);
+        assert_eq!(start_time_millis(Some(0), [Some(0), None]), None);
+        assert_eq!(start_time_millis(Some(0), [Some(5)]), Some(5));
+        assert_eq!(start_time_millis(Some(9), [Some(5)]), Some(9));
+        // A negative time is no time either.
+        assert_eq!(start_time_millis(Some(-5), [Some(-1)]), None);
+        assert_eq!(terminal_time_millis(Some(-5), [], 100), 100);
     }
 
     fn started(is_coordinator: bool) -> DescribedStartedJob {

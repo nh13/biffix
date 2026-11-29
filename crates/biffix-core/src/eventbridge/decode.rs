@@ -17,7 +17,7 @@ use crate::wire::aws_batch::{AwsBatchEvent, BatchStatus};
 use crate::wire::aws_codebuild::{CodeBuildEvent, CodeBuildStatus, SUBJECT_VARIABLE};
 use crate::wire::aws_ec2::{Ec2Event, Ec2EventKind};
 
-use super::execution::{execution_events, BatchJobSnapshot, ExecutionFacts};
+use super::execution::{execution_events, present_time, BatchJobSnapshot, ExecutionFacts};
 
 /// Why an event `route` matched by its `source` and `detail-type` could not be decoded.
 #[derive(Debug, thiserror::Error)]
@@ -104,15 +104,17 @@ fn batch_job_event(event: &serde_json::Value, ctx: &QueueContext) -> Result<RunE
     let queue = str_field(detail, "jobQueue").unwrap_or("");
 
     // The event's source time: Batch's own status timestamp when present, else the envelope `time`
-    // as a strict fallback (never a fabricated epoch zero). This feeds the fold's source-time
-    // fields (started/finished/submitted at); it no longer affects the dedup key, which is keyed on
-    // `(job, status)` alone (see `dedup::aws_batch`), so a missing `stoppedAt` here can no longer
-    // desync the live and reconciled terminal into two keys.
-    let status_ts_millis = match status {
+    // as a strict fallback (never a fabricated epoch zero). Batch writes zero for a time it does
+    // not have yet (DescribeJobs answers `startedAt: 0` for a job that has not started), so zero
+    // counts as missing. This feeds the fold's source-time fields (started/finished/submitted at);
+    // it no longer affects the dedup key, which is keyed on `(job, status)` alone (see
+    // `dedup::aws_batch`), so a missing `stoppedAt` here can no longer desync the live and
+    // reconciled terminal into two keys.
+    let status_ts_millis = present_time(match status {
         "SUCCEEDED" | "FAILED" => i64_field(detail, "stoppedAt"),
         "STARTING" | "RUNNING" => i64_field(detail, "startedAt"),
         _ => i64_field(detail, "createdAt"),
-    };
+    });
     let ts = status_ts_millis
         .map(Timestamp::from_epoch_millis)
         .or_else(|| envelope_time(event))

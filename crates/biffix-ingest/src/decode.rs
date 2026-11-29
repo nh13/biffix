@@ -349,6 +349,18 @@ mod tests {
         assert!(!coordinator("unlisted", false));
         // Not terminal yet, or no id: nothing to report.
         assert_eq!(described_terminal(&job(JobStatus::Running, "q"), &context, false, 0), None);
+        // Cancelled while queued: DescribeJobs gives `stoppedAt` 0 and no attempt, so the
+        // terminal is the poll's time, not the epoch.
+        let cancelled = JobDetail::builder()
+            .job_id("job-2")
+            .status(JobStatus::Failed)
+            .started_at(0)
+            .stopped_at(0)
+            .build();
+        assert_eq!(
+            described_terminal(&cancelled, &context, false, 9_000).map(|t| t.stopped_at_millis),
+            Some(9_000)
+        );
         let no_id = JobDetail::builder().status(JobStatus::Succeeded).build();
         assert_eq!(described_terminal(&no_id, &context, false, 0), None);
     }
@@ -459,7 +471,15 @@ mod tests {
         assert_eq!(described_start(&from_attempt, &context, false), Some(expected.clone()));
         // Not started yet, or no id: nothing to report, and no time is made up.
         for status in [JobStatus::Runnable, JobStatus::Starting] {
-            assert_eq!(described_start(&job(status, "q-spot").build(), &context, false), None);
+            assert_eq!(
+                described_start(&job(status.clone(), "q-spot").build(), &context, false),
+                None
+            );
+            // As DescribeJobs answers for a queued job: `startedAt` 0 (the AWS CLI shows null),
+            // which once made every queued job read as running on its first reconcile.
+            let queued = job(status, "q-spot").started_at(0).build();
+            assert_eq!(described_start(&queued, &context, true), None);
+            assert!(described_starts(&queued, &context, true).is_empty());
         }
         let no_id = JobDetail::builder().status(JobStatus::Running).started_at(5_000).build();
         assert_eq!(described_start(&no_id, &context, false), None);

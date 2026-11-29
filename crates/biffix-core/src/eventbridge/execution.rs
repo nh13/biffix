@@ -220,8 +220,10 @@ fn present(value: &Option<String>) -> Option<&str> {
     value.as_deref().filter(|value| !value.is_empty())
 }
 
-/// A time AWS gave: `None` for a missing one and for zero or less, which AWS writes for "not yet".
-fn present_time(millis: Option<i64>) -> Option<i64> {
+/// A time AWS gave: `None` for a missing one and for zero or less, which AWS writes for "not yet"
+/// (DescribeJobs answers `startedAt: 0` for a job that has not started; the AWS CLI shows null).
+/// The one rule every reader of a Batch time in this module applies.
+pub(crate) fn present_time(millis: Option<i64>) -> Option<i64> {
     millis.filter(|&millis| millis > 0)
 }
 
