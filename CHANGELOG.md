@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.1] - 2026-11-29
+
+### Bug Fixes
+
+- Take DescribeJobs' zero times as no time ([#118](https://github.com/nh13/biffix/pull/118))
+
+
 ## [0.6.0] - 2026-11-29
 
 ### Features
