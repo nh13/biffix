@@ -21,6 +21,9 @@ dev = [
     "validate-pyproject[all]==0.27",
     # Types for pyyaml (a runtime dependency).
     "types-pyyaml>=6",
+    # For CI's `pytest -n auto`, which spreads the suite across the runner's CPUs. Only infra/
+    # and docker/coordinator/ use it, so it is not one of the shared pins above.
+    "pytest-xdist==3.8.0",
 ]
 
 [tool.uv]
