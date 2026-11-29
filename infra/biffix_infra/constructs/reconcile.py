@@ -128,7 +128,12 @@ class Reconcile(Construct):
         # gp3 list prices from the AWS Pricing API, which supports no resource-level scoping.
         fn.add_to_role_policy(iam.PolicyStatement(actions=["pricing:GetProducts"], resources=["*"]))
         if queue_pricing:
-            fn.add_environment("BIFFIX_QUEUE_PRICING", json.dumps(queue_pricing, sort_keys=True))
+            # Compact (no separator spaces, and no volume field at gp3's free baseline): one entry
+            # per queue-class, and Lambda allows 4 KB for all of a function's variables together.
+            fn.add_environment(
+                "BIFFIX_QUEUE_PRICING",
+                json.dumps(queue_pricing, sort_keys=True, separators=(",", ":")),
+            )
         self._sweeps(projects, intermediates_retention_days, snakemake_cache_days)
         # The status page's `alarms` component: the probe lists this deploy's alarms in ALARM (by
         # name prefix). DescribeAlarms filtered by prefix is not authorized against alarm ARNs (a
