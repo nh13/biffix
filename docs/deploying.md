@@ -75,8 +75,8 @@ The keys, grouped as in [the example](../infra/biffix-deploy.example.yaml):
   (each runs a run's coordinator as well as its tasks).
 - **Compute.** `queue_classes` (required) is the menu of AWS Batch compute environments and
   queues workflows can use. Exactly one entry has `coordinator: true`, and it must be `ON_DEMAND`
-  (synth refuses a spot coordinator). Each
-  entry sets `capacity` (`SPOT` or `ON_DEMAND`), `instances` (family keys or exact instance types),
+  (synth refuses a spot coordinator). Each entry sets `capacity` (`SPOT` or `ON_DEMAND`; `SPOT`
+  when unset, except that a single-job entry must name it), `instances` (family keys or exact instance types),
   `max_vcpus` (its spend ceiling), and optionally `ebs_gb`, `ebs_throughput`, `ebs_iops` and
   `imds_hop_limit`. `instance_families` overrides what a family key such as `c` means.
   Workflows refer to entries by `name` (`--queue-class` and `queues:` in `biffix.yaml`), never
@@ -133,8 +133,14 @@ queue_classes:
     max_vcpus: 256
 ```
 
-- It must be `ON_DEMAND`, must not also be the coordinator's, and lists **exact instance types
-  with local NVMe instance storage** (`c6id`, `m6id`, `r6id`, `i4i`, or Graviton `c7gd`, `m7gd`,
+- It names its `capacity`, `SPOT` or `ON_DEMAND` (the loader refuses one that names none). A
+  reclaimed spot host loses what is not yet in S3 (the run's work is on the host's disks), and
+  Batch runs the job again, once: a Nextflow run starts over, a Snakemake run picks up after the
+  jobs already finished. Spot suits runs short enough to repeat, on-demand the rest. Offer both as
+  separate queue-classes if runs differ, and list first the one runs should get by default: a run
+  whose version names no single-job queue-class goes to the first single-job one in `queue_classes`.
+- It must not also be the coordinator's, and lists **exact instance types with local NVMe
+  instance storage** (`c6id`, `m6id`, `r6id`, `i4i`, or Graviton `c7gd`, `m7gd`,
   `r7gd`, …), all x86_64 or all Graviton (the loader refuses a mix, and first-generation Graviton
   `a1`; see infra/README.md), and no accelerated (GPU, FPGA or ML chip) type. A host's instance-store disks are striped (when there
   are several), formatted XFS and mounted at `/scratch`, the run's work directory. The loader does

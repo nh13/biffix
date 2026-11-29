@@ -243,9 +243,10 @@ made in Rust and mirrored in the port. The server's verdict is authoritative.
 
 ### Spot, with two retry layers
 
-Spot capacity is the main cost lever, so task jobs run on spot by default. The coordinator never
-does: a head job that runs for hours must not be reclaimed. Retries are split so nothing retries
-twice:
+Spot capacity is the main cost lever, so task jobs run on spot by default. A tasks-mode
+coordinator never does: a head job that runs for hours must not be reclaimed. A single-job run,
+whose one job is the whole run, is on spot or on-demand as its queue-class is. Retries are split
+so nothing retries twice:
 
 - **Infrastructure interruptions** (a spot reclaim, a lost host) are retried by AWS Batch's own
   `retryStrategy`. That is invisible to the engine and keeps the same `batch_job_id`: biffix shows
@@ -293,7 +294,7 @@ host's CPUs and memory. What changes is where the tasks run, and the isolation t
 them:
 
 - **One run per host.** Single-job runs go to a dedicated compute environment of exact instance
-  types, on-demand only, never shared with task queues, and each asks for its host's whole
+  types (spot or on-demand), never shared with task queues, and each asks for its host's whole
   allocatable vCPUs and memory, so two runs (of any projects) never share a host. The isolation
   boundary stays the project, enforced by IAM: the job runs as the project's run role. IAM also
   keeps the two kinds of coordinator apart: single-job variants are named apart from tasks-mode

@@ -31,9 +31,9 @@ from tests.deploy_config_file import FIXTURE
 
 CONFIG = DeployConfig.load(FIXTURE)
 
-# The frozen config plus three single-job queue-classes (one size each, the last of Graviton
-# types), with workers in the isolated subnets so a single-job host's placement is told apart from
-# a worker's.
+# The frozen config plus four single-job queue-classes (one size each, the third of Graviton
+# types, the last on spot), with workers in the isolated subnets so a single-job host's placement
+# is told apart from a worker's.
 SINGLE_JOB_CLASSES = (
     QueueClass(
         name="single-8xl",
@@ -54,6 +54,13 @@ SINGLE_JOB_CLASSES = (
         capacity="ON_DEMAND",
         single_job=True,
         instances=["c7gd.8xlarge", "m7gd.8xlarge"],
+        max_vcpus=128,
+    ),
+    QueueClass(
+        name="single-spot-8xl",
+        capacity="SPOT",
+        single_job=True,
+        instances=["c6id.8xlarge", "m6id.8xlarge"],
         max_vcpus=128,
     ),
 )

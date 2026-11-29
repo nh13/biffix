@@ -52,9 +52,10 @@ class QueueClass:
     coordinator: bool = False
     # A single-job queue-class: each job on it is a whole run (the engine and every task, in nested
     # apptainer) given the whole host. Its compute environment is its own (never shared with
-    # tasks-mode work), on-demand, on exact instance types, and its hosts boot with the relaxed
-    # seccomp profile and the instance-store `/scratch` (ComputeStack). Not a worker queue-class:
-    # no coordinator submits to it; the backend does, for a single-job run.
+    # tasks-mode work), spot or on-demand as its capacity names (which it must name), on exact
+    # instance types, and its hosts boot with the relaxed seccomp profile and the instance-store
+    # `/scratch` (ComputeStack). Not a worker queue-class: no coordinator submits to it; the
+    # backend does, for a single-job run.
     single_job: bool = False
     # The most vCPUs the queue-class's compute environment may run at once (its spend ceiling).
     max_vcpus: int = 256
@@ -110,6 +111,12 @@ def parse_queue_class(raw: Raw) -> QueueClass:
             f"expected one of {sorted(CAPACITIES)}"
         )
     if qc.single_job:
+        # A single-job queue-class names its capacity: spot (a reclaim reruns the job) must be a
+        # choice, not QueueClass's default.
+        if "capacity" not in raw:
+            raise ValueError(
+                f"single-job queue-class {qc.name!r} names no capacity; give SPOT or ON_DEMAND"
+            )
         check_single_job(qc)
     # The launch template's gp3 root volume (`ebs_gb`, else DEFAULT_ROOT_VOLUME_GB) takes these as
     # they are, so a value gp3 refuses would fail only at CloudFormation deploy.
@@ -146,8 +153,12 @@ def check_queue_class_name(name: str) -> None:
 
 
 def check_single_job(qc: QueueClass) -> None:
-    """A single-job queue-class's constraints. On-demand: a reclaimed host would lose the whole
-    run, which keeps its work on the host's own disks. Exact instance types only: a job asks for
+    """A single-job queue-class's constraints. Its capacity may be spot or on-demand: a run keeps
+    its work on the host's own disks, so a reclaimed spot host loses what is not yet in S3, and
+    Batch runs the job again (the coordinator job definition's infrastructure retry): a Nextflow
+    run starts over,
+    a Snakemake run picks up after the jobs already finished; on-demand avoids that for runs too
+    long to repeat. Exact instance types only: a job asks for
     the whole host, so the backend must know each type's size, and a family would let Batch place
     it on a larger host beside another run. One size (`c6id.8xlarge` with `m6id.8xlarge`, never
     with `c6id.16xlarge`), for the same reason; for a metal size, one family too, as a metal type
@@ -161,11 +172,6 @@ def check_single_job(qc: QueueClass) -> None:
     where = f"single-job queue-class {qc.name!r}"
     if qc.coordinator:
         raise ValueError(f"{where} cannot also be the coordinator queue-class")
-    if qc.capacity != "ON_DEMAND":
-        raise ValueError(
-            f"{where} has capacity {qc.capacity!r}, expected ON_DEMAND: a reclaimed host would "
-            "lose the whole run"
-        )
     if not qc.instances:
         raise ValueError(f"{where} names no instances; give exact types like 'c6id.8xlarge'")
     families = [entry for entry in qc.instances if "." not in entry]

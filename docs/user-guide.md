@@ -592,7 +592,11 @@ Things to know:
   same actual host type. If the host is lost, Batch runs the job again: a Nextflow run starts
   over, and a Snakemake run picks up after the jobs the lost host finished (their outputs are
   already in S3).
-- **Spot is not used.** Single-job hosts are on-demand.
+- **Spot or on-demand, as the queue-class is.** A deployment may offer spot single-job
+  queue-classes, which cost much less per hour. A spot host can be reclaimed: Batch then runs the
+  job again (once, as for any lost host), so a Nextflow run starts over and a reclaim costs the
+  time already spent. Pick an on-demand queue-class for a run too long to repeat (ask the
+  deployment's admin which are which, unless their names say so, such as `single-8xl-spot`).
 - **One host per run.** A workflow too big for one host runs one sample per run (an experiment
   groups them), or one Batch job per task.
 
