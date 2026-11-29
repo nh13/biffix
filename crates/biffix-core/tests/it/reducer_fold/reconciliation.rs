@@ -656,3 +656,38 @@ fn a_backfilled_start_and_terminal_fold_the_same_in_any_order() {
     assert_eq!(ap.instance_id.as_ref().map(biffix_core::ids::InstanceId::as_str), Some("ci-1"));
     assert_eq!(ap.started_at_micros, Some(4_000_000));
 }
+
+#[test]
+fn an_aws_batch_start_at_the_epoch_moves_nothing() {
+    // Earlier builds read DescribeJobs' `startedAt: 0` (a job not started yet) as a start at the
+    // epoch, and the log keeps those rows: on replay they must not make a queued run or task
+    // running, nor latch a 1970 start over the real one.
+    let queued = vec![
+        run_anchor(1.0, "r1"),
+        task_submitted(2.0, "r1", "align:sample=A", 1, "job-1"),
+        batch(3.0, "job-1", EventData::TaskQueued {}),
+        batch(0.0, "job-1", EventData::TaskStarted { started_at: None, log_stream: None }),
+        coord(0.0, "r1", EventData::CoordinatorRunning { log_stream: None }),
+    ];
+    assert_incremental_equals_replay(&queued);
+    let p = Projection::replay(&queued);
+    assert_eq!(run_state(&p, "r1"), RunState::Submitted);
+    assert_eq!(task_state(&p, "r1", "align:sample=A"), TaskState::Queued);
+    assert_eq!(p.runs["r1"].tasks["align:sample=A"].attempts["job-1"].started_at_micros, None);
+
+    // Once it really starts, the real start is the one kept.
+    let mut started = queued.clone();
+    started.push(batch(
+        5.0,
+        "job-1",
+        EventData::TaskStarted { started_at: None, log_stream: None },
+    ));
+    started.push(coord(4.0, "r1", EventData::CoordinatorRunning { log_stream: None }));
+    assert_incremental_equals_replay(&started);
+    let p = Projection::replay(&started);
+    assert_eq!(run_state(&p, "r1"), RunState::Running);
+    assert_eq!(
+        p.runs["r1"].tasks["align:sample=A"].attempts["job-1"].started_at_micros,
+        Some(5_000_000)
+    );
+}

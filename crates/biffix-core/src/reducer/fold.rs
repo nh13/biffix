@@ -91,6 +91,14 @@ fn is_batch_execution(data: &EventData) -> bool {
     matches!(data, EventData::BatchExecutionStarted { .. } | EventData::BatchExecutionEnded { .. })
 }
 
+/// An AWS Batch job start (`task_started` or `coordinator_running`) dated at or before the epoch:
+/// not a start, but DescribeJobs' zero for "not yet" read as one (see [`Projection::apply`]).
+fn is_epoch_batch_start(e: &RunEvent) -> bool {
+    e.source == EventSource::AwsBatch
+        && matches!(e.data, EventData::TaskStarted { .. } | EventData::CoordinatorRunning { .. })
+        && e.ts.as_micros() <= 0
+}
+
 /// The log stream a coordinator lifecycle event carries, if any.
 fn coordinator_log_stream(data: &EventData) -> Option<&str> {
     match data {
@@ -241,6 +249,13 @@ impl Projection {
         // engine planted under such a kind — as an unknown kind, before a later build learned it —
         // is kept by the log but moves nothing.
         if !is_trusted_producer(e) {
+            return;
+        }
+        // 0b. An AWS Batch start dated at or before the epoch is no start: earlier builds read
+        // DescribeJobs' `startedAt: 0` (a job not started yet) as one, and the log keeps those
+        // rows. Folded, they made a queued run or task running and latched a 1970 start (the
+        // earliest wins), so a replay drops them and takes the job's real start.
+        if is_epoch_batch_start(e) {
             return;
         }
         // 1. A binding published by task_submitted lets us stitch pending AWS events.
