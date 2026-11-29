@@ -223,10 +223,20 @@ def test_a_single_job_queue_class_is_neither_a_worker_nor_the_coordinator(tmp_pa
     assert not _load(tmp_path).queue_classes[0].single_job
 
 
+def test_a_single_job_queue_class_may_be_spot(tmp_path: Path) -> None:
+    # A reclaimed spot host loses what is not yet in S3 and Batch runs the job again (a Nextflow
+    # run from the start); the deploy chooses that trade.
+    single = {**_single("single-8xl", "c6id.8xlarge"), "capacity": "SPOT"}
+    cfg = _load(tmp_path, queue_classes=[single, _COORDINATOR])
+    (qc,) = cfg.single_job_queue_classes
+    assert qc.capacity == "SPOT"
+
+
 @pytest.mark.parametrize(
     ("queue_class", "match"),
     [
-        ({"capacity": "SPOT", "instances": ["c6id.8xlarge"]}, "expected ON_DEMAND"),
+        # Spot is a choice a deploy makes, not QueueClass's default it falls into.
+        ({"instances": ["c6id.8xlarge"]}, r"names no capacity; give SPOT or ON_DEMAND"),
         ({"capacity": "ON_DEMAND"}, "names no instances"),
         ({"capacity": "ON_DEMAND", "instances": ["c6id.8xlarge", "c"]}, r"families \['c'\]"),
         (
@@ -257,7 +267,7 @@ def test_a_single_job_queue_class_is_neither_a_worker_nor_the_coordinator(tmp_pa
         ),
     ],
 )
-def test_a_single_job_queue_class_is_on_demand_on_exact_types(
+def test_a_single_job_queue_class_is_on_exact_types_of_one_size(
     tmp_path: Path, queue_class: Raw, match: str
 ) -> None:
     with pytest.raises(ValueError, match=match):

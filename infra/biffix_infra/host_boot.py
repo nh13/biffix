@@ -125,7 +125,7 @@ def single_job_seccomp_profile() -> dict[str, Any]:
     rule lets any container on these hosts create user namespaces and mount inside them: no host
     capability, and container root still cannot get past `/proc` masking, but it exposes the kernel
     code reachable through user namespaces. So only a single-job queue-class's own compute
-    environment (one run per host, on-demand) boots with it."""
+    environment (one run per host) boots with it."""
     profile: dict[str, Any] = json.loads(MOBY_SECCOMP_DEFAULT.read_text())
     profile["syscalls"].append({"names": list(SINGLE_JOB_SYSCALLS), "action": "SCMP_ACT_ALLOW"})
     return profile

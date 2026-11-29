@@ -709,8 +709,11 @@ before the run) through apptainer nested in the job's container, its working fil
 local disks. The backend submits such a run there (it asks for the whole host's vCPUs and memory);
 no coordinator may submit to it, and it is never in the task queue-class menu.
 
-- **Config.** `capacity: ON_DEMAND`, exact instance types only (`c6id.8xlarge`, not `c`), not
-  `coordinator: true`; the loader refuses anything else. Pick types with NVMe instance store
+- **Config.** `capacity: SPOT` or `ON_DEMAND`, named (a reclaimed spot host loses what is not
+  yet in S3, and the coordinator job definition's infrastructure retry runs the job again, once: a
+  Nextflow run starts over, a Snakemake run picks up after the jobs already finished), exact
+  instance types only (`c6id.8xlarge`, not `c`), not `coordinator: true`; the loader refuses
+  anything else. Pick types with NVMe instance store
   (`c6id`, `m6id`, `r6id`, `i4i`, or Graviton `c7gd`, `m7gd`, `r7gd`…): their disks become
   `/scratch`. A queue-class is all x86_64 or all Graviton, as Batch may place a run on any of its
   types and the run's task images are checked against one architecture; the loader refuses a mix.

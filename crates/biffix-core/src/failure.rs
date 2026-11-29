@@ -570,8 +570,9 @@ pub fn diagnose_engine(log_tail: &[String]) -> Diagnosis {
 /// Why a run failed when no step did, when Batch's account of the coordinator job's stop (`stop`:
 /// its exit code, reason and category) alone settles it, as recorded facts outrank a log in
 /// [`diagnose`]: a container that never started (its image could not be pulled: there is no log
-/// at all), an out-of-memory kill, a spot reclaim, a lost host. `None` when the coordinator ran to
-/// its own exit: the engine's output then says why ([`diagnose_engine`]).
+/// at all), an out-of-memory kill, a spot reclaim (by its category, or `spot_warned`), a lost
+/// host. `None` when the coordinator ran to its own exit: the engine's output then says why
+/// ([`diagnose_engine`]).
 pub fn diagnose_coordinator_stop(stop: &FailedAttempt) -> Option<Diagnosis> {
     let reason = stop.status_reason.as_deref().unwrap_or("").to_lowercase();
     let words = reason_words(&reason);
@@ -596,24 +597,29 @@ pub fn diagnose_coordinator_stop(stop: &FailedAttempt) -> Option<Diagnosis> {
                 .into(),
         });
     }
-    match category(stop) {
-        Some(TerminationCategory::Oom) => Some(engine_out_of_memory()),
-        Some(TerminationCategory::Spot) => Some(Diagnosis {
+    // Only a single-job run's job can be on spot (a tasks-mode coordinator never is), and a
+    // single-job Nextflow run cannot resume: its *Try again* re-runs it, so the advice names the
+    // button rather than promising to pick up where the run stopped.
+    let category = category(stop);
+    if category == Some(TerminationCategory::Oom) {
+        return Some(engine_out_of_memory());
+    }
+    if stop.spot_warned || category == Some(TerminationCategory::Spot) {
+        return Some(Diagnosis {
             cause: FailureCause::SpotReclaimed,
             message: "AWS took back the spot machine the workflow engine ran on".into(),
-            advice: "This is not a problem with your inputs. Resume the run to pick up where it \
-                     stopped."
+            advice: "This is not a problem with your inputs. Try again; if it keeps happening, \
+                     launch the run on an on-demand queue-class."
                 .into(),
-        }),
-        Some(TerminationCategory::HostTerminated) => Some(Diagnosis {
-            cause: FailureCause::HostLost,
-            message: "the machine the workflow engine ran on stopped unexpectedly".into(),
-            advice: "This is not a problem with your inputs. Resume the run to pick up where it \
-                     stopped."
-                .into(),
-        }),
-        _ => None,
+        });
     }
+    (category == Some(TerminationCategory::HostTerminated)).then(|| Diagnosis {
+        cause: FailureCause::HostLost,
+        message: "the machine the workflow engine ran on stopped unexpectedly".into(),
+        advice: "This is not a problem with your inputs. Try again (a run that can resume picks \
+                 up where it stopped)."
+            .into(),
+    })
 }
 
 /// What a run's `failure.txt` says (written by the coordinator, `run_logs.py::failure_text`): its
@@ -1521,6 +1527,20 @@ At least one job did not complete successfully.";
             cause(&stop(Some("Host EC2 (instance i-1) terminated."), Some("host_terminated"))),
             Some(FailureCause::HostLost)
         );
+        // A single-job run's host, on a spot queue-class: AWS says only that the host terminated,
+        // but EC2 warned of (or the host registry shows) a reclaim.
+        let warned = FailedAttempt {
+            spot_warned: true,
+            ..stop(Some("Host EC2 (instance i-1) terminated."), Some("host_terminated"))
+        };
+        assert_eq!(cause(&warned), Some(FailureCause::SpotReclaimed));
+        // A lost host's advice does not promise a resume: a single-job Nextflow run cannot resume,
+        // and its *Try again* re-runs it.
+        for lost in [warned, stop(Some("Host EC2 (instance i-1) terminated."), None)] {
+            let d = diagnose_coordinator_stop(&lost).unwrap();
+            assert!(!d.advice.contains("Resume"), "{}", d.advice);
+            assert!(d.advice.contains("Try again"), "{}", d.advice);
+        }
         // The coordinator ran to its own exit: the engine's output says why.
         let plain = FailedAttempt { exit_code: Some(1), ..FailedAttempt::default() };
         assert_eq!(cause(&plain), None);

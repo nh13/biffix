@@ -312,7 +312,7 @@ def _compute_resources(compute: ComputeStack, queue_class: str) -> Json:
     return resources
 
 
-def test_a_single_job_queue_class_has_its_own_on_demand_exact_type_environment(
+def test_a_single_job_queue_class_has_its_own_exact_type_environment(
     single_job_stacks: Stacks,
 ) -> None:
     compute = single_job_stacks["compute"]
@@ -322,11 +322,18 @@ def test_a_single_job_queue_class_has_its_own_on_demand_exact_type_environment(
     assert not set(compute.worker_queues) & {*compute.single_job_queues, "coordinator"}
     queues = Template.from_stack(compute).find_resources("AWS::Batch::JobQueue")
     templates = set()
+    # The fixture holds both capacities, so both branches below are exercised.
+    assert {qc.capacity for qc in SINGLE_JOB_CLASSES} == {"SPOT", "ON_DEMAND"}
     for qc in SINGLE_JOB_CLASSES:
         resources = _compute_resources(compute, qc.name)
-        assert resources["Type"] == "EC2", resources
+        # On-demand or spot, as its capacity says; spot draws from the deepest spot pools of its
+        # types.
+        spot = qc.capacity == "SPOT"
+        assert resources["Type"] == ("SPOT" if spot else "EC2"), resources
         assert resources["InstanceTypes"] == qc.instances
-        assert resources["AllocationStrategy"] == "BEST_FIT_PROGRESSIVE"
+        assert resources["AllocationStrategy"] == (
+            "SPOT_CAPACITY_OPTIMIZED" if spot else "BEST_FIT_PROGRESSIVE"
+        )
         assert resources["MaxvCpus"] == qc.max_vcpus
         # Its boothook is written for the ECS-optimized AL2023 AMI.
         assert resources["Ec2Configuration"] == [{"ImageType": "ECS_AL2023"}], resources
@@ -447,10 +454,10 @@ def test_compute_refuses_a_single_job_queue_class_built_in_code() -> None:
         projects=[],
         queue_classes=[
             QueueClass(name="coordinator", capacity="ON_DEMAND", coordinator=True),
-            QueueClass(name="single", capacity="SPOT", single_job=True, instances=["c6id.8xlarge"]),
+            QueueClass(name="single", capacity="ON_DEMAND", single_job=True, instances=["c6id"]),
         ],
     )
     app = cdk.App()
     net = NetworkStack(app, "net")
-    with pytest.raises(ValueError, match="ON_DEMAND"):
+    with pytest.raises(ValueError, match=r"names instance families \['c6id'\]"):
         ComputeStack(app, "compute", vpc=net.vpc, config=bad, host_bucket=_host_bucket(app))

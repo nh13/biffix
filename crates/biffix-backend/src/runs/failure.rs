@@ -380,8 +380,13 @@ pub(crate) async fn failure_summary(
             }
         };
         // Batch's account of the coordinator's stop outranks its output (which a coordinator that
-        // never started does not have). Coordinators always log to the shared group.
-        let stop = &run.coordinator_stop;
+        // never started does not have). Coordinators always log to the shared group. A single-job
+        // run's job may be on spot, where AWS says only that the host terminated: its last
+        // execution says whether that was a reclaim, as for a step.
+        let stop = &FailedAttempt {
+            spot_warned: run.coordinator_stop.spot_warned || ended_by_spot_reclaim(&executions),
+            ..run.coordinator_stop.clone()
+        };
         let batch = diagnose_coordinator_stop(stop);
         // A coordinator that ran its exit steps wrote this attempt's failure.txt (and removed an
         // earlier attempt's): one that exited by itself, or whose engine the kernel killed for

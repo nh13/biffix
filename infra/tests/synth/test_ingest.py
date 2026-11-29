@@ -3,15 +3,24 @@
 import dataclasses
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from aws_cdk.assertions import Match, Template
 
 from biffix_infra.app_graph import Stacks
+from biffix_infra.config import DeployConfig
+from biffix_infra.config.compute import (
+    DEFAULT_ROOT_VOLUME_GB,
+    GP3_BASELINE_IOPS,
+    GP3_BASELINE_THROUGHPUT,
+)
 from biffix_infra.constructs.ingest_pipeline import INGEST_MAX_RECEIVE_COUNT
+from tests.deploy_config_file import write_config
 from tests.synth.synth_helpers import (
     BATCH_JOBS,
     CONFIG,
+    SINGLE_JOB_CLASSES,
     SINGLE_JOB_CONFIG,
     Json,
     _actions,
@@ -227,17 +236,107 @@ def test_reconcile_gets_queue_pricing_and_spot_price_history(default_stacks: Sta
         for f in t.find_resources("AWS::Lambda::Function").values()
         if "BIFFIX_INGEST_DLQ_URL" in f["Properties"]["Environment"]["Variables"]
     )
-    pricing = json.loads(
-        reconcile["Properties"]["Environment"]["Variables"]["BIFFIX_QUEUE_PRICING"]
-    )
-    assert set(pricing) == {CONFIG.queue_name(qc) for qc in CONFIG.queue_classes}
-    for queue in pricing.values():
-        assert queue["capacity"] in {"spot", "on_demand"}
-        assert queue["volume"]["gb"] > 0
+    raw = reconcile["Properties"]["Environment"]["Variables"]["BIFFIX_QUEUE_PRICING"]
+    # Compact JSON: an entry per queue-class, against Lambda's 4 KB for all of a function's
+    # variables, so every byte of separator spacing counts against how many queue-classes fit.
+    assert ": " not in raw and ", " not in raw, raw
+    pricing = json.loads(raw)
+    # Each queue's own capacity (the fallback for a host whose lifecycle was not recorded) and root
+    # volume size; IOPS and throughput only above gp3's free baseline, which the reconcile Lambda
+    # assumes when they are absent (a baseline volume is priced the same either way).
+    assert pricing == {
+        CONFIG.queue_name(qc): {
+            "capacity": qc.capacity.lower(),
+            "volume": {"gb": qc.ebs_gb or DEFAULT_ROOT_VOLUME_GB}
+            | ({"iops": qc.ebs_iops} if (qc.ebs_iops or 0) > GP3_BASELINE_IOPS else {})
+            | (
+                {"throughput": qc.ebs_throughput}
+                if (qc.ebs_throughput or 0) > GP3_BASELINE_THROUGHPUT
+                else {}
+            ),
+        }
+        for qc in CONFIG.queue_classes
+    }
     actions = _actions_for_role(t, ingest, ingest.reconcile_lambda.role)
     assert "ec2:DescribeSpotPriceHistory" in actions
     # Another region's list prices come from the Pricing API.
     assert "pricing:GetProducts" in actions
+
+
+def test_a_spot_single_job_queue_is_priced_as_spot(single_job_stacks: Stacks) -> None:
+    # A single-job host whose lifecycle was not recorded falls back to its queue's capacity.
+    pricing = json.loads(_reconcile_env(single_job_stacks)["BIFFIX_QUEUE_PRICING"])
+    capacities = {
+        qc.name: pricing[SINGLE_JOB_CONFIG.queue_name(qc)]["capacity"] for qc in SINGLE_JOB_CLASSES
+    }
+    assert "spot" in capacities.values() and "on_demand" in capacities.values(), capacities
+    assert capacities == {qc.name: qc.capacity.lower() for qc in SINGLE_JOB_CLASSES}
+
+
+def _reconcile_env(stacks: Stacks) -> Json:
+    t = Template.from_stack(stacks["ingest"])
+    (env,) = [
+        f["Properties"]["Environment"]["Variables"]
+        for f in t.find_resources("AWS::Lambda::Function").values()
+        if "BIFFIX_INGEST_DLQ_URL" in f["Properties"]["Environment"]["Variables"]
+    ]
+    assert isinstance(env, dict), env
+    return env
+
+
+def test_the_reconcile_environment_stays_well_inside_lambda_s_4_kb(tmp_path: Path) -> None:
+    # Lambda refuses a function whose environment (names + values) exceeds 4 KB, and only at
+    # deploy: a real deploy of 23 queue-classes (long names, five single-job queue-classes, some
+    # with a larger root volume) failed at 4388 bytes and rolled back. Synth one at least that
+    # large and bound it: literal values as they are, each CloudFormation-resolved one (a queue
+    # URL, an ARN) at 110 bytes, under a budget ~200 bytes short of the limit.
+    workers = [
+        "cpu-spot",
+        "cpu-ondemand",
+        "small-spot",
+        "amd-32-spot",
+        "arch-x86-spot-large",
+        "xl-c7g-ondemand",
+        "arch-c6a",
+        "arch-c7a",
+        "arch-c7i",
+        "arch-c7g",
+        "arch-c8g",
+        "arch-m7i",
+        "arch-m8a",
+        "arch-m8g",
+        "arch-m8a-arena",
+        "arch-m8g-arena",
+        "arch-c8g64",
+    ]
+    # Volumes past gp3's free IOPS and throughput (priced, so spelled out).
+    fast: dict[str, Any] = {"ebs_gb": 1000, "ebs_iops": 16000, "ebs_throughput": 1000}
+    singles = [
+        ("single-c6id-8xl", "ON_DEMAND", "c6id.8xlarge"),
+        ("single-c7gd-8xl", "ON_DEMAND", "c7gd.8xlarge"),
+        ("single-g-8xl-spot", "SPOT", "c7gd.8xlarge"),
+        ("single-8xl-spot", "SPOT", "c6id.8xlarge"),
+        ("single-m6id-16xl", "ON_DEMAND", "m6id.16xlarge"),
+    ]
+    classes: list[dict[str, Any]] = (
+        [{"name": "coordinator", "capacity": "ON_DEMAND", "coordinator": True}]
+        + [
+            {"name": n, "capacity": "ON_DEMAND" if "ondemand" in n else "SPOT", "ebs_gb": 100}
+            | (fast if n in {"small-spot", "amd-32-spot", "arch-x86-spot-large"} else {})
+            for n in workers
+        ]
+        + [
+            {"name": n, "capacity": cap, "single_job": True, "instances": [t], "ebs_gb": 100}
+            for n, cap, t in singles
+        ]
+    )
+    assert len(classes) == 23
+    config = DeployConfig.load(
+        write_config(tmp_path, tenant="benchmarks-large", queue_classes=classes)
+    )
+    env = _reconcile_env(_build(tmp_path, config))
+    size = sum(len(k) + (len(v) if isinstance(v, str) else 110) for k, v in env.items())
+    assert size <= 3900, size
 
 
 def test_reconcile_may_terminate_batch_jobs_to_reap_orphans(default_stacks: Stacks) -> None:

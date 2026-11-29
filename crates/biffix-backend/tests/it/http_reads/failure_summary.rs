@@ -713,6 +713,36 @@ async fn a_coordinator_batch_stopped_is_never_explained_from_failure_txt() {
 }
 
 #[tokio::test]
+async fn a_coordinator_whose_last_execution_lost_a_spot_host_was_reclaimed() {
+    // A single-job run on a spot queue-class lost its host on its last attempt: AWS says only that
+    // the host terminated, but the execution was a spot reclaim, and the summary agrees.
+    let (mut state, cloud) = engine_failure_state(&["the coordinator's last line"], None);
+    let mut detail = testing::run_detail("r1", "failed");
+    detail.coordinator_job_id = Some("job-coord".into());
+    detail.coordinator_log_stream = Some("s-coord".into());
+    detail.coordinator_stop.status_reason = Some("Host EC2 (instance i-1) terminated.".into());
+    detail.coordinator_stop.termination_category = Some("host_terminated".into());
+    let store = MemStore::new();
+    store.insert(detail);
+    let execution = |ordinal: i64, last: bool| {
+        serde_json::from_value(serde_json::json!({
+            "execution_id": format!("x{ordinal}"), "ordinal": ordinal, "ended": true,
+            "final_execution": last, "termination_category": "host_terminated",
+            "interruption": "spot_reclaimed",
+        }))
+        .unwrap()
+    };
+    store.insert_coordinator_executions("r1", vec![execution(1, false), execution(2, true)]);
+    state.store = Arc::new(store);
+    let (status, v) = get_json(api::router(state), "/runs/r1/failure-summary").await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["items"][0]["cause"], "spot_reclaimed", "{v}");
+    assert_eq!(v["items"][0]["lost_executions"], 2);
+    assert_eq!(log_tail_of(&v), ["the coordinator's last line"]);
+    assert!(cloud.ranges.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_step_whose_last_execution_lost_a_spot_host_was_reclaimed() {
     // AWS says only that the host terminated, with no warning on record, but the host registry
     // says the host was spot: the execution and the failure summary agree it was a reclaim.

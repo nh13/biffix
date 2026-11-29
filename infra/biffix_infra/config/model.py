@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from biffix_infra.config.compute import (
     DEFAULT_INSTANCE_FAMILIES,
@@ -27,11 +27,12 @@ from biffix_infra.version import release_tag
 
 
 class QueueVolume(TypedDict):
-    """A queue's gp3 root volume: its size (GB), IOPS and throughput (MiB/s)."""
+    """A queue's gp3 root volume: its size (GB), and its IOPS and throughput (MiB/s) when above
+    gp3's free baseline (the reconcile Lambda assumes the baseline when they are absent)."""
 
     gb: int
-    iops: int
-    throughput: int
+    iops: NotRequired[int]
+    throughput: NotRequired[int]
 
 
 class QueuePricing(TypedDict):
@@ -175,16 +176,22 @@ class DeployConfig(DeployNames):
     def queue_pricing(self) -> dict[str, QueuePricing]:
         """Per physical queue, what the cost estimator needs: its configured capacity (the
         fallback spot/on-demand label for a host whose own lifecycle was not recorded) and its root
-        volume (a queue without an override gets a 30 GB gp3 root, see ComputeStack)."""
+        volume (a queue without an override gets a 30 GB gp3 root, see ComputeStack). IOPS and
+        throughput appear only above gp3's free baseline, which costs nothing extra and which the
+        reconcile Lambda assumes when they are absent: the value rides in a Lambda environment
+        capped at 4 KB, one entry per queue-class."""
+
+        def volume(qc: QueueClass) -> QueueVolume:
+            v: QueueVolume = {"gb": qc.ebs_gb or DEFAULT_ROOT_VOLUME_GB}
+            iops, throughput = qc.ebs_iops or 0, qc.ebs_throughput or 0
+            if iops > GP3_BASELINE_IOPS:
+                v["iops"] = iops
+            if throughput > GP3_BASELINE_THROUGHPUT:
+                v["throughput"] = throughput
+            return v
+
         return {
-            self.queue_name(qc): {
-                "capacity": qc.capacity.lower(),
-                "volume": {
-                    "gb": qc.ebs_gb or DEFAULT_ROOT_VOLUME_GB,
-                    "iops": qc.ebs_iops or GP3_BASELINE_IOPS,
-                    "throughput": qc.ebs_throughput or GP3_BASELINE_THROUGHPUT,
-                },
-            }
+            self.queue_name(qc): {"capacity": qc.capacity.lower(), "volume": volume(qc)}
             for qc in self.queue_classes
         }
 
