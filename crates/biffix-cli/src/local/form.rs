@@ -12,6 +12,7 @@ use biffix_workflow::formschema::{
 use biffix_workflow::manifest::{
     detect_engine, BiffixManifest, NEXTFLOW_MARKERS, SNAKEFILE_LOCATIONS,
 };
+use biffix_workflow::profiles::FormProfiles;
 
 use biffix_api::MAX_ABOUT_BYTES;
 
@@ -240,6 +241,15 @@ pub(crate) fn derive_form_schema(
         form.single_job = Some(single_job.spec().map_err(|e| {
             CliError::InvalidInput(format!("invalid manifest {}: {e}", path.display()))
         })?);
+    }
+    // The Nextflow profiles every run applies and those a run may add (checked by
+    // `manifest_and_engine`); an empty block declares none, as without one.
+    if let Some(profiles) = manifest.profiles.as_ref().filter(|p| !p.is_empty()) {
+        form.profiles = Some(FormProfiles {
+            default: profiles.default.clone(),
+            allowed: profiles.allowed.clone(),
+            provides: Default::default(),
+        });
     }
     Ok(form)
 }
@@ -618,6 +628,33 @@ mod tests {
         // An empty block declares nothing, for either engine.
         std::fs::write(&path, "profiles: {}\n").unwrap();
         prepare_form(dir.path(), None, &snakefile()).unwrap();
+    }
+
+    #[test]
+    fn declared_profiles_reach_the_derived_form() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("main.nf"), "workflow {}\n").unwrap();
+        let files = SourceFiles::of(&["main.nf"]);
+        let (_, _, form) = prepare_form(dir.path(), None, &files).unwrap();
+        assert_eq!(form.profiles, None);
+        // An empty block declares none: as without it.
+        std::fs::write(dir.path().join("biffix.yaml"), "profiles: {}\n").unwrap();
+        let (_, _, form) = prepare_form(dir.path(), None, &files).unwrap();
+        assert_eq!(form.profiles, None);
+        std::fs::write(
+            dir.path().join("biffix.yaml"),
+            "profiles:\n  default: [biffix, aws]\n  allowed: [ultra-accuracy]\n",
+        )
+        .unwrap();
+        let (_, _, form) = prepare_form(dir.path(), None, &files).unwrap();
+        assert_eq!(
+            form.profiles,
+            Some(biffix_workflow::profiles::FormProfiles {
+                default: vec!["biffix".into(), "aws".into()],
+                allowed: vec!["ultra-accuracy".into()],
+                provides: Default::default(),
+            })
+        );
     }
 
     #[test]
