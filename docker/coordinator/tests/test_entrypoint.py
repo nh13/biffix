@@ -1053,6 +1053,53 @@ def test_the_target_is_the_nextflow_entry_workflow(nf_job: Job) -> None:
     assert "-entry" not in nf_job.argv
 
 
+def test_nextflow_profiles(nf_job: Job) -> None:
+    got = nf_job.run(BIFFIX_PROFILES="biffix,test")
+    assert got.returncode == 0, got.stderr
+    assert _after(nf_job.argv, "-profile") == "biffix,test"
+
+
+def test_nextflow_no_profiles(nf_job: Job) -> None:
+    assert nf_job.run().returncode == 0
+    assert "-profile" not in nf_job.argv
+    assert nf_job.run(BIFFIX_PROFILES="").returncode == 0
+    assert "-profile" not in nf_job.argv
+
+
+@pytest.mark.skipif(shutil.which("nextflow") is None, reason="needs nextflow on PATH")
+@pytest.mark.parametrize("nxf_ver", ["25.10.4", "26.04.9", "26.10.5"])
+def test_generated_config_beats_profile(tmp_path: Path, nxf_ver: str) -> None:
+    """The coordinator's -c file (region, queues, ...) wins over a profile setting the same key.
+
+    Runs the coordinator's command shape, `nextflow -c <gen> config -profile biffix <entrypoint>`
+    from the checkout's root, with a tiny main.nf beside the pipeline's config. Needs Nextflow on
+    the PATH (with network access, or the releases cached), so CI, which has none, skips it.
+    """
+    pipeline = tmp_path / "pipeline"
+    pipeline.mkdir()
+    (pipeline / "main.nf").write_text("workflow { }\n")
+    (pipeline / "nextflow.config").write_text(
+        "profiles {\n  biffix {\n    aws.region = 'from-profile'\n  }\n}\n"
+    )
+    generated = tmp_path / "gen.config"
+    generated.write_text("aws.region = 'from-c'\n")
+    out = tmp_path / "config.out"
+    with out.open("w") as fh:
+        got = subprocess.run(
+            ["nextflow", "-c", str(generated), "config", "-profile", "biffix", "main.nf"],
+            cwd=pipeline,
+            env={**os.environ, "NXF_VER": nxf_ver},
+            stdout=fh,
+            stderr=subprocess.STDOUT,
+            timeout=300,
+            check=False,
+        )
+    text = out.read_text()
+    assert got.returncode == 0, text
+    assert "from-c" in text, text
+    assert "from-profile" not in text, text
+
+
 def test_the_job_and_retry_counts_override_the_defaults(sm_job: Job) -> None:
     got = sm_job.run(BIFFIX_MAX_JOBS="7", BIFFIX_RETRIES="0")
     assert got.returncode == 0, got.stderr

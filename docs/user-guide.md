@@ -162,6 +162,7 @@ What each key does:
 | `reports` | Reports a run writes: `name`, `path` (a glob relative to the output prefix), optional `description`, `kind` (`html`, `table`, `image`, `pdf`, `alignment`, `reads`, `fastqc`, `file`) and `per_sample`. |
 | `samples` | A hint for per-sample progress: the Snakemake `wildcard` that names the sample, a Nextflow `tag` regex with a `sample` group, `steps` forced to `study` or `sample` scope, and display `labels` for steps. |
 | `image`, `images` | The container images, by name. `image:` is shorthand for `images: {default: …}`. See below. |
+| `profiles` | Nextflow only: the profiles every run uses (`default`) and the others the version allows (`allowed`). See [Nextflow profiles](#nextflow-profiles). |
 | `plugins` | Nextflow only: the pipeline's own plugins as `id@version`. Runs are offline, so a plugin Nextflow would load implicitly (`nf-tower`/`nf-wave` for a `tower`, `wave` or `fusion` scope; from 26.10 `nf-agent`/`nf-agent-pi` for an `agent` scope) must be declared, in the pipeline's `plugins {}` and here. |
 | `cache` | Snakemake only: reuse results of `cache: True` rules across runs (kept per project). |
 | `queues` | Which worker queue-class each task runs on: a `default`, and tasks picked `by_label` (Nextflow) or `by_name`. See [Choosing queues](#choosing-queues). |
@@ -172,6 +173,45 @@ Unknown keys are warned about, not silently ignored, except inside an `images:` 
 doc comments in
 [`crates/biffix-workflow/src/manifest.rs`](../crates/biffix-workflow/src/manifest.rs); the
 form it produces follows [`schemas/formschema.schema.json`](../schemas/formschema.schema.json).
+
+#### Nextflow profiles
+
+A Nextflow pipeline's `nextflow.config` can define `profiles {}`. `profiles:` in the manifest
+names the ones biffix uses:
+
+```yaml
+profiles:
+  # every run gets `-profile biffix`, passed to Nextflow in this order; see below for which one wins
+  default: [biffix]
+  allowed: [ultra-speed, standard, balanced, ultra-accuracy, test]
+```
+
+Every run of the version gets the `default` profiles. `allowed` lists the other profiles the
+version accepts; registration checks each name and evaluates it (see
+[Container images](#container-images)), but choosing profiles per run is not yet available, so
+runs use only the defaults. A Snakemake manifest that declares profiles is refused (an empty
+`profiles: {}` is ignored). A version that declares profiles needs a coordinator image recent
+enough to pass them (coordinator contract 3).
+
+How profiles combine with the rest of a run's configuration:
+
+- **biffix's own configuration wins for the keys it sets.** The coordinator generates a config
+  file and passes it with `-c`, and that file outranks a profile setting the same key (checked on
+  Nextflow 25.10.4, 26.04.9 and 26.10.5), so a profile cannot change a setting biffix makes there,
+  such as the AWS region or `process.queue`. Two exceptions: biffix writes its deliberately
+  low-priority defaults (the retry policy, and a single-job run's resource limits) to
+  `$NXF_HOME/config`, below the pipeline's config and its profiles, so either overrides them; and
+  a profile's `withName`/`withLabel` selectors outrank plain `process.*` settings in the `-c`
+  file, as any selector does.
+- **The run's parameters win.** Params from the run's form (`-params-file`) outrank params a
+  profile sets, so a profile's params act as defaults. biffix always sets `outdir` when the form
+  declares it (an unset `outdir` is filled with the run's output prefix), so a profile's
+  `params.outdir` never applies.
+- **Between profiles, the order depends on the config parser.** The v1 parser (the default on
+  25.10) applies the selected profiles in the order `nextflow.config` defines them, whatever the
+  `-profile` order; the v2 parser (the default on 26.x) applies them in `-profile` order. Define
+  the default profiles (for example `biffix`) first in `nextflow.config` so they apply first on
+  both.
 
 ### Container images
 
@@ -227,10 +267,15 @@ To find the images a workflow uses, run:
 biffix inspect . --write
 ```
 
-For Nextflow it runs `nextflow inspect` (Nextflow must be on your `PATH`; pass `-profile` and other
-arguments after `--`, once per profile that changes which containers run) and also sets
-`plugins:`. For Snakemake it reads the workflow's files for `aws_batch_container_image`, and lists
-values that are not plain strings for you to declare by hand. Review the result and commit it.
+For Nextflow it runs `nextflow inspect` (Nextflow must be on your `PATH`) on the entrypoint
+`biffix workflows register` would record, so it reads the configs a run reads, and also sets
+`plugins:`. With `profiles:` declared, it runs once with the default profiles and once with the
+defaults plus each allowed profile, and both `biffix inspect` and `biffix workflows register` fail
+when `nextflow` is missing or `nextflow config` fails. Other arguments go after `--`; with a
+`-profile` there, it also runs once with exactly that `-profile` (no run is added when it equals a
+declared set; without `profiles:` it is the only run). For Snakemake it reads the workflow's files
+for `aws_batch_container_image`, and lists values that are not plain strings for you to declare by
+hand. Review the result and commit it.
 
 For Snakemake, biffix adds its pinned Snakemake runtime to each image (tasks run
 `python -m snakemake` inside the image), so images must be glibc-based. An image that already
