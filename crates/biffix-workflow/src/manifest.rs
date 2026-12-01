@@ -128,6 +128,11 @@ pub struct BiffixManifest {
     /// [`QueueAssignment`](crate::queues::QueueAssignment) ignores them).
     #[serde(default, deserialize_with = "crate::queues::deserialize_manifest")]
     pub queues: Option<crate::queues::QueueAssignment>,
+    /// Nextflow only: the profiles every run applies (`default`) and those a run may add
+    /// (`allowed`), see [`crate::profiles`]. Absent ⇒ runs pass no `-profile`. Unknown keys
+    /// inside it are refused.
+    #[serde(default)]
+    pub profiles: Option<crate::profiles::ProfileDecl>,
     /// Keys this struct does not know, kept only to be warned about (see
     /// [`BiffixManifest::unknown_keys`]).
     #[serde(flatten)]

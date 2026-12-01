@@ -10,6 +10,7 @@
 //!   source, or built from a [`pixi`] or Dockerfile recipe;
 //! - the supported [`engines`] and the engine [`runtime`] pins and recipes;
 //! - the [`queues`] each task runs on (`queues:` in `biffix.yaml`);
+//! - the Nextflow [`profiles`] a version's runs apply (`profiles:` in `biffix.yaml`);
 //! - [`single_job`] execution: a run as one Batch job, its spec and size.
 //!
 //! It builds on `biffix-core` (the RunEvent contract) and nothing else in the workspace. The
@@ -24,6 +25,7 @@ pub mod glob;
 pub mod images;
 pub mod manifest;
 pub mod pixi;
+pub mod profiles;
 pub mod queues;
 pub mod runtime;
 pub mod samples;

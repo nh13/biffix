@@ -1,0 +1,396 @@
+//! The Nextflow profiles a version's runs apply (`-profile`): the `profiles:` block of
+//! `biffix.yaml`.
+//!
+//! ```yaml
+//! profiles:
+//!   default: [biffix]             # passed to Nextflow in this order; see below for which one wins
+//!   allowed: [ultra-speed, test]  # names a run may add
+//! ```
+//!
+//! Each default also counts as allowed. A run's effective list is the defaults, then the names it
+//! requests in the order given, duplicates dropped ([`effective`]). biffix promises no order
+//! between chosen profiles: Nextflow's v1 config parser applies them in the order the config file
+//! defines them, the v2 parser in `-profile` order. Snakemake has no profiles in this sense, so a
+//! Snakemake workflow may not declare any.
+//!
+//! The lists travel on the version's FormSchema ([`FormProfiles`]). Its `provides` (the params
+//! each profile provides, names only) is reserved: empty for now, until the CLI fills it in a later
+//! change; the backend only re-validates what it is sent.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
+use regex::Regex;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::engines::Engine;
+use crate::formschema::FormField;
+
+/// A profile name as biffix passes it in `-profile a,b`: no comma (it would split the name), no
+/// leading `-` (it would read as an option), no whitespace.
+static PROFILE_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]*$").expect("valid"));
+
+/// The most names `default` and `allowed` may each hold: every allowed name is one more
+/// evaluation at registration, and the run's list travels in the coordinator's environment.
+pub const MAX_PROFILES: usize = 32;
+
+/// The longest profile name, in bytes (ASCII).
+pub const MAX_PROFILE_NAME_LEN: usize = 64;
+
+/// The `profiles:` block of `biffix.yaml`. Unknown keys are refused rather than silently
+/// declaring nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileDecl {
+    /// Applied to every run, in this order.
+    #[serde(default)]
+    pub default: Vec<String>,
+    /// Single names a run may add.
+    #[serde(default)]
+    pub allowed: Vec<String>,
+}
+
+/// A version's profiles as its FormSchema records them (`form_schema.profiles`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FormProfiles {
+    /// Applied to every run, in this order.
+    #[serde(default)]
+    pub default: Vec<String>,
+    /// Single names a run may add (each default may be requested too).
+    #[serde(default)]
+    pub allowed: Vec<String>,
+    /// A default or allowed profile → the names of the params it provides (a value the run
+    /// without it does not have). Names only: a value may hold the registering machine's paths.
+    /// Reserved: empty for now (the CLI fills it in a later change); the backend only
+    /// re-validates it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provides: BTreeMap<String, Vec<String>>,
+}
+
+/// Why a `profiles:` block, or a run's requested profiles, is not accepted. The messages name the
+/// block as `profiles`; a caller that read it from `biffix.yaml` says so.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProfileError {
+    #[error("`profiles` applies only to Nextflow workflows")]
+    NeedsNextflow,
+    #[error(
+        "`profiles`: `{0}` is not a profile name (ASCII letters, digits and `_ . -`, not \
+         starting with `-`)"
+    )]
+    BadName(String),
+    #[error("`profiles`: `{0}` is longer than {MAX_PROFILE_NAME_LEN} characters")]
+    NameTooLong(String),
+    #[error("`profiles.{list}` lists {count} names; at most {MAX_PROFILES} are allowed")]
+    TooMany { list: &'static str, count: usize },
+    #[error("`profiles`: `{0}` is listed more than once")]
+    Duplicate(String),
+    #[error("`profiles.provides`: `{0}` is not a default or allowed profile")]
+    UnknownProvider(String),
+    #[error(
+        "`profiles.provides`: profile `{profile}` provides `{param}`, which is not a form field"
+    )]
+    UnknownField { profile: String, param: String },
+    #[error("profile `{name}` is not one this version allows{}", allowed_note(.allowed))]
+    NotAllowed { name: String, allowed: Vec<String> },
+}
+
+fn allowed_note(allowed: &[String]) -> String {
+    if allowed.is_empty() {
+        " (it allows none)".to_string()
+    } else {
+        format!(" (it allows: {})", allowed.join(", "))
+    }
+}
+
+/// Check the default and allowed lists for a version of `engine`: Nextflow only, each list at
+/// most [`MAX_PROFILES`] names, every name in the grammar and at most [`MAX_PROFILE_NAME_LEN`]
+/// long, and no name listed twice (in either list, or in both: a default is allowed already).
+fn check_lists(engine: Engine, default: &[String], allowed: &[String]) -> Result<(), ProfileError> {
+    if engine != Engine::Nextflow {
+        return Err(ProfileError::NeedsNextflow);
+    }
+    for (list, names) in [("default", default), ("allowed", allowed)] {
+        if names.len() > MAX_PROFILES {
+            return Err(ProfileError::TooMany { list, count: names.len() });
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for name in default.iter().chain(allowed) {
+        if !PROFILE_NAME.is_match(name) {
+            return Err(ProfileError::BadName(name.clone()));
+        }
+        if name.len() > MAX_PROFILE_NAME_LEN {
+            return Err(ProfileError::NameTooLong(name.clone()));
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(ProfileError::Duplicate(name.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// `names` with later repeats dropped, in order.
+fn dedup<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    names.into_iter().filter(|n| seen.insert(n.as_str())).cloned().collect()
+}
+
+impl ProfileDecl {
+    /// Check the block for a version of `engine` (see [`check_lists`]).
+    pub fn validate(&self, engine: Engine) -> Result<(), ProfileError> {
+        check_lists(engine, &self.default, &self.allowed)
+    }
+
+    /// The profile sets registration evaluates the workflow under: the defaults alone, then the
+    /// defaults plus each allowed name (duplicates dropped, order kept).
+    pub fn passes(&self) -> Vec<Vec<String>> {
+        let defaults = dedup(&self.default);
+        let mut passes = vec![defaults.clone()];
+        for name in dedup(&self.allowed) {
+            if !defaults.contains(&name) {
+                passes.push(defaults.iter().chain([&name]).cloned().collect());
+            }
+        }
+        passes
+    }
+}
+
+impl FormProfiles {
+    /// Check the recorded profiles for a version of `engine` whose form has `fields`: the lists as
+    /// [`ProfileDecl::validate`] checks them, every `provides` key a default or allowed name, and
+    /// every provided param a form field.
+    pub fn validate(&self, engine: Engine, fields: &[FormField]) -> Result<(), ProfileError> {
+        check_lists(engine, &self.default, &self.allowed)?;
+        let field_names: BTreeSet<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+        for (profile, params) in &self.provides {
+            if !self.allows(profile) {
+                return Err(ProfileError::UnknownProvider(profile.clone()));
+            }
+            if let Some(param) = params.iter().find(|p| !field_names.contains(p.as_str())) {
+                return Err(ProfileError::UnknownField {
+                    profile: profile.clone(),
+                    param: param.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the recorded profiles declare nothing (no default, no allowed name, nothing
+    /// provided): a version with no profiles, as without them.
+    pub fn is_empty(&self) -> bool {
+        self.default.is_empty() && self.allowed.is_empty() && self.provides.is_empty()
+    }
+
+    /// Whether a run may request `name`: a default or allowed one.
+    fn allows(&self, name: &str) -> bool {
+        self.default.iter().chain(&self.allowed).any(|n| n == name)
+    }
+}
+
+/// A run's effective profiles: `p`'s defaults, then `requested` in the order given, duplicates
+/// dropped. Every requested name must be a default or allowed one.
+pub fn effective(p: &FormProfiles, requested: &[String]) -> Result<Vec<String>, ProfileError> {
+    if let Some(name) = requested.iter().find(|n| !p.allows(n)) {
+        return Err(ProfileError::NotAllowed {
+            name: name.clone(),
+            allowed: dedup(p.default.iter().chain(&p.allowed)),
+        });
+    }
+    Ok(dedup(p.default.iter().chain(requested)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::BiffixManifest;
+
+    fn names(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(ToString::to_string).collect()
+    }
+
+    fn decl(default: &[&str], allowed: &[&str]) -> ProfileDecl {
+        ProfileDecl { default: names(default), allowed: names(allowed) }
+    }
+
+    fn form(default: &[&str], allowed: &[&str]) -> FormProfiles {
+        FormProfiles { default: names(default), allowed: names(allowed), ..FormProfiles::default() }
+    }
+
+    #[test]
+    fn parses_profiles_block() {
+        let m = BiffixManifest::parse_yaml(
+            "profiles:\n  default: [biffix]\n  allowed: [ultra-speed, test]\n",
+        )
+        .unwrap();
+        assert!(m.unknown_keys().is_empty());
+        assert_eq!(m.profiles, Some(decl(&["biffix"], &["ultra-speed", "test"])));
+        assert_eq!(
+            BiffixManifest::parse_yaml("profiles:\n  allowed: [test]\n").unwrap().profiles,
+            Some(decl(&[], &["test"]))
+        );
+        assert!(BiffixManifest::default().profiles.is_none());
+        let err = BiffixManifest::parse_yaml("profiles:\n  defaults: [biffix]\n").unwrap_err();
+        assert!(err.to_string().contains("unknown field `defaults`"), "{err}");
+    }
+
+    #[test]
+    fn refuses_bad_name() {
+        for bad in ["a b", "", "-x", "a,b"] {
+            let err = decl(&[], &[bad]).validate(Engine::Nextflow).unwrap_err();
+            assert_eq!(err, ProfileError::BadName(bad.into()));
+            assert!(err.to_string().contains(&format!("`{bad}`")), "{err}");
+            let err = decl(&[bad], &[]).validate(Engine::Nextflow).unwrap_err();
+            assert_eq!(err, ProfileError::BadName(bad.into()));
+            let err = form(&[bad], &[]).validate(Engine::Nextflow, &[]).unwrap_err();
+            assert_eq!(err, ProfileError::BadName(bad.into()));
+        }
+        for good in ["biffix", "ultra-speed", "a.b_c", "_x", ".x", "9"] {
+            decl(&[good], &[]).validate(Engine::Nextflow).unwrap();
+        }
+    }
+
+    #[test]
+    fn refuses_snakemake() {
+        let err = decl(&["biffix"], &[]).validate(Engine::Snakemake).unwrap_err();
+        assert_eq!(err, ProfileError::NeedsNextflow);
+        assert!(err.to_string().contains("only to Nextflow"), "{err}");
+        let err = form(&[], &["test"]).validate(Engine::Snakemake, &[]).unwrap_err();
+        assert_eq!(err, ProfileError::NeedsNextflow);
+    }
+
+    #[test]
+    fn refuses_duplicate() {
+        for (d, name) in [
+            (decl(&["biffix", "biffix"], &[]), "biffix"),
+            (decl(&[], &["test", "test"]), "test"),
+            (decl(&["biffix"], &["biffix"]), "biffix"),
+        ] {
+            let err = d.validate(Engine::Nextflow).unwrap_err();
+            assert_eq!(err, ProfileError::Duplicate(name.into()), "{d:?}");
+            assert!(
+                err.to_string().contains(&format!("`{name}` is listed more than once")),
+                "{err}"
+            );
+        }
+        let err = form(&["biffix"], &["biffix"]).validate(Engine::Nextflow, &[]).unwrap_err();
+        assert_eq!(err, ProfileError::Duplicate("biffix".into()));
+    }
+
+    #[test]
+    fn refuses_too_many_or_too_long() {
+        let many: Vec<String> = (0..=MAX_PROFILES).map(|i| format!("p{i}")).collect();
+        let at_cap = &many[..MAX_PROFILES];
+        // At the cap, each list is fine (with names of its own: a name in both is a duplicate).
+        let other: Vec<String> = (0..MAX_PROFILES).map(|i| format!("q{i}")).collect();
+        let ok = ProfileDecl { default: at_cap.to_vec(), allowed: other };
+        ok.validate(Engine::Nextflow).unwrap();
+        for (list, d) in [
+            ("default", ProfileDecl { default: many.clone(), allowed: vec![] }),
+            ("allowed", ProfileDecl { default: vec![], allowed: many.clone() }),
+        ] {
+            let err = d.validate(Engine::Nextflow).unwrap_err();
+            assert_eq!(err, ProfileError::TooMany { list, count: MAX_PROFILES + 1 });
+            let msg = err.to_string();
+            assert!(
+                msg.contains(&format!("`profiles.{list}`")) && msg.contains("at most 32"),
+                "{msg}"
+            );
+            let f = FormProfiles { default: d.default, allowed: d.allowed, ..Default::default() };
+            assert!(matches!(f.validate(Engine::Nextflow, &[]), Err(ProfileError::TooMany { .. })));
+        }
+        let long = "a".repeat(MAX_PROFILE_NAME_LEN + 1);
+        decl(&[&long[..MAX_PROFILE_NAME_LEN]], &[]).validate(Engine::Nextflow).unwrap();
+        let err = decl(&[], &[&long]).validate(Engine::Nextflow).unwrap_err();
+        assert_eq!(err, ProfileError::NameTooLong(long.clone()));
+        assert!(err.to_string().contains("longer than 64"), "{err}");
+    }
+
+    #[test]
+    fn form_profiles_is_empty_counts_provides() {
+        assert!(FormProfiles::default().is_empty());
+        assert!(!form(&["biffix"], &[]).is_empty());
+        assert!(!form(&[], &["test"]).is_empty());
+        let mut p = FormProfiles::default();
+        p.provides.insert("x".into(), vec![]);
+        assert!(!p.is_empty());
+    }
+
+    #[test]
+    fn passes_order() {
+        assert_eq!(
+            decl(&["biffix"], &["ultra-speed", "test"]).passes(),
+            vec![names(&["biffix"]), names(&["biffix", "ultra-speed"]), names(&["biffix", "test"])]
+        );
+        // Deduped, order kept, even for a block validation would refuse.
+        assert_eq!(
+            decl(&["biffix", "biffix"], &["biffix", "test", "test"]).passes(),
+            vec![names(&["biffix"]), names(&["biffix", "test"])]
+        );
+        // No defaults: the first pass applies no profile.
+        assert_eq!(decl(&[], &["test"]).passes(), vec![names(&[]), names(&["test"])]);
+    }
+
+    #[test]
+    fn effective_appends_and_dedups() {
+        let p = form(&["biffix"], &["ultra-speed", "test"]);
+        assert_eq!(
+            effective(&p, &names(&["test", "biffix", "ultra-speed"])).unwrap(),
+            names(&["biffix", "test", "ultra-speed"])
+        );
+        assert_eq!(effective(&p, &[]).unwrap(), names(&["biffix"]));
+        assert_eq!(effective(&p, &names(&["test", "test"])).unwrap(), names(&["biffix", "test"]));
+    }
+
+    #[test]
+    fn effective_refuses_unknown() {
+        let p = form(&["biffix"], &["ultra-speed", "test"]);
+        let err = effective(&p, &names(&["test", "fast"])).unwrap_err();
+        assert_eq!(
+            err,
+            ProfileError::NotAllowed {
+                name: "fast".into(),
+                allowed: names(&["biffix", "ultra-speed", "test"])
+            }
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("`fast`") && msg.contains("biffix, ultra-speed, test"), "{msg}");
+        let none = effective(&FormProfiles::default(), &names(&["fast"])).unwrap_err();
+        assert!(none.to_string().contains("allows none"), "{none}");
+    }
+
+    #[test]
+    fn form_profiles_refuses_unknown_provides_field() {
+        let fields = vec![FormField { name: "input".into(), ..FormField::default() }];
+        let mut p = form(&["biffix"], &["test"]);
+        p.provides.insert("test".into(), names(&["input"]));
+        p.provides.insert("biffix".into(), names(&[]));
+        p.validate(Engine::Nextflow, &fields).unwrap();
+
+        p.provides.insert("test".into(), names(&["input", "outdir"]));
+        let err = p.validate(Engine::Nextflow, &fields).unwrap_err();
+        assert_eq!(
+            err,
+            ProfileError::UnknownField { profile: "test".into(), param: "outdir".into() }
+        );
+        assert!(err.to_string().contains("`outdir`"), "{err}");
+
+        let mut p = form(&["biffix"], &["test"]);
+        p.provides.insert("fast".into(), names(&["input"]));
+        let err = p.validate(Engine::Nextflow, &fields).unwrap_err();
+        assert_eq!(err, ProfileError::UnknownProvider("fast".into()));
+        assert!(err.to_string().contains("`fast`"), "{err}");
+    }
+
+    #[test]
+    fn form_profiles_round_trip_omits_empty_provides() {
+        let p = form(&["biffix"], &["test"]);
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json, serde_json::json!({"default": ["biffix"], "allowed": ["test"]}));
+        let back: FormProfiles =
+            serde_json::from_value(serde_json::json!({"default": ["biffix"], "later": 1})).unwrap();
+        assert_eq!(back, form(&["biffix"], &[]));
+    }
+}

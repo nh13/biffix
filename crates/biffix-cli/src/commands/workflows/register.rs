@@ -251,6 +251,12 @@ pub async fn register(session: &mut Session, opts: RegisterOpts) -> CliResult<()
     queues
         .validate(engine, &opts.queue_classes)
         .map_err(|e| CliError::InvalidInput(format!("biffix.yaml {e}")))?;
+    // The Nextflow profiles runs apply: checked here, before anything is staged.
+    if let Some(profiles) = &manifest.profiles {
+        profiles
+            .validate(engine)
+            .map_err(|e| CliError::InvalidInput(format!("biffix.yaml {e}")))?;
+    }
     // Advisory: a by_name entry for a rule the workflow does not define assigns nothing, and a
     // group whose rules it splits across queue-classes cannot be submitted.
     if let Some(scan) = &scan {

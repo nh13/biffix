@@ -258,6 +258,11 @@ pub struct FormSchema {
     /// size (`single_job:` in `biffix.yaml`; see [`crate::single_job`]). Absent ⇒ they may not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub single_job: Option<crate::single_job::SingleJobSpec>,
+    /// Nextflow: the profiles every run applies and those a run may add (`profiles:` in
+    /// `biffix.yaml`; see [`crate::profiles`]), and the params each provides (reserved: empty for
+    /// now, filled by the CLI in a later change). Absent ⇒ runs pass no `-profile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<crate::profiles::FormProfiles>,
 }
 /// Attach the manifest's `samples:` hint to `form`. A tag pattern that is not a valid regex, or has
 /// no `sample` group, is dropped with a warning (it could never name a sample); a step scope this
