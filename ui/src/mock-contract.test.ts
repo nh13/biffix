@@ -1294,6 +1294,30 @@ describe('the mock API', () => {
     expect([noVersion.status, noVersion.text]).toEqual([404, '']);
   });
 
+  it("records a launched run's profiles from its version's defaults", async () => {
+    const profiled = obj(await call('GET', `/workflows/${q('112233445566:v2')}`));
+    expect((profiled.form_schema as Record<string, Json>).profiles).toEqual({
+      default: ['biffix'],
+      allowed: [],
+    });
+    expect(obj(await call('GET', '/runs/run_01HGW2wgs30x'))).toMatchObject({
+      workflow: '112233445566:v2',
+      profiles: ['biffix'],
+      requested_profiles: [],
+    });
+    const run = async (version: string) => {
+      const launched = obj(
+        await call('POST', '/runs', { workflow_version_id: version, params: {} }),
+      );
+      return obj(await call('GET', `/runs/${launched.run_id}`));
+    };
+    expect(await run('112233445566:v2')).toMatchObject({
+      profiles: ['biffix'],
+      requested_profiles: [],
+    });
+    expect(await run('aabbccddeeff:v1')).toMatchObject({ profiles: [], requested_profiles: [] });
+  });
+
   it("launches a run from its version and request, never another run's facts", async () => {
     const launched = obj(
       await call('POST', '/runs', { workflow_version_id: 'aabbccddeeff:v1', params: {} }),

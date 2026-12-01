@@ -136,6 +136,17 @@ async fn parked_with(experiment: Option<&str>, single_job: bool) -> Harness {
 
 /// A parked run, as [`parked_with`], whose deploy's single-job queue-class runs `instance_types`.
 async fn parked_on(experiment: Option<&str>, single_job: bool, instance_types: &[&str]) -> Harness {
+    park_run(experiment, single_job, instance_types, false).await
+}
+
+/// A parked run, as [`parked_on`]; with `profiles`, of a Nextflow version whose default profiles
+/// are `biffix`.
+async fn park_run(
+    experiment: Option<&str>,
+    single_job: bool,
+    instance_types: &[&str],
+    profiles: bool,
+) -> Harness {
     let store = Arc::new(MemStore::new());
     let registry = Arc::new(MemRegistry::new());
     let events = Arc::new(MemEventSink::new());
@@ -164,6 +175,12 @@ async fn parked_on(experiment: Option<&str>, single_job: bool, instance_types: &
     let mut register = register_body();
     if single_job {
         register["form_schema"]["single_job"] = json!({});
+    }
+    if profiles {
+        register["engine"] = json!("nextflow");
+        register["engine_version"] = json!("25.10.4");
+        register["entrypoint"] = json!("main.nf");
+        register["form_schema"]["profiles"] = json!({"default": ["biffix"], "allowed": ["test"]});
     }
     let (status, _) = post(&state, "/workflows", &register).await;
     assert!(status.is_success(), "register: {status}");
@@ -382,6 +399,25 @@ async fn a_parked_single_job_run_launches_as_one_job() {
     let plan = h.store.pending.lock().unwrap()[h.run_id.as_str()].plan.clone();
     assert_eq!(plan["version"], json!(1));
     assert!(plan.get("single_job").is_none());
+}
+
+/// A parked run with profiles is written in the newest plan format (a biffix that does not know
+/// profiles leaves it parked rather than launch it without them), single-job or not, and launches
+/// with them.
+#[tokio::test]
+async fn a_parked_run_with_profiles_is_written_in_the_profiles_format() {
+    for single_job in [false, true] {
+        let h = park_run(None, single_job, &["c6id.8xlarge"], true).await;
+        let plan = h.store.pending.lock().unwrap()[h.run_id.as_str()].plan.clone();
+        assert_eq!(plan["version"], json!(3), "single_job: {single_job}");
+        assert_eq!(plan["profiles"], json!(["biffix"]));
+        h.images_ready();
+        let report = launch::sweep(&h.state).await.unwrap();
+        assert_eq!(report.launched, 1, "{report:?}");
+        let launch = h.cloud.launched.lock().unwrap()[0].clone();
+        assert_eq!(launch.profiles, ["biffix"]);
+        assert_eq!(launch.single_job.is_some(), single_job);
+    }
 }
 
 /// A parked single-job run is single-job while it waits (its `run_preparing` says so, at the size
@@ -1048,9 +1084,10 @@ async fn a_run_whose_version_was_deleted_fails_at_launch() {
 async fn an_unreadable_launch_request_fails_its_run_and_a_newer_one_waits() {
     let h = parked().await;
     let plan = h.store.pending.lock().unwrap()[h.run_id.as_str()].plan.clone();
-    // From a newer biffix: left for a sweep that knows it (the timeout fails it).
+    // From a newer biffix (the format after this build's newest, 3): left for a sweep that knows
+    // it (the timeout fails it).
     let mut newer = plan.clone();
-    newer["version"] = json!(99);
+    newer["version"] = json!(4);
     h.store.pending.lock().unwrap().get_mut(h.run_id.as_str()).unwrap().plan = newer;
     h.images_ready();
     let report = launch::sweep(&h.state).await.unwrap();

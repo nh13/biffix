@@ -95,24 +95,25 @@ const ORPHAN_AFTER: Duration = Duration::from_secs(10 * 60);
 pub(crate) const LAUNCH_DISABLED: &str = "launching is disabled: this deploy has no capability \
 secret (BIFFIX_CAPABILITY_SECRET_ARN), so a run's coordinator could not report";
 
-/// The newest [`LaunchPlan`] format this build reads, and the one it writes for a single-job run
-/// ([`LaunchPlan::single_job`]): a build that knows only [`TASKS_LAUNCH_PLAN_VERSION`] would drop
-/// that field and launch the run one Batch job per task, so it must leave such a plan parked.
-pub(crate) const LAUNCH_PLAN_VERSION: u32 = 2;
+/// The newest [`LaunchPlan`] format this build reads: [`PROFILES_LAUNCH_PLAN_VERSION`]. A sweep
+/// leaves a plan of a newer format parked.
+pub(crate) const LAUNCH_PLAN_VERSION: u32 = PROFILES_LAUNCH_PLAN_VERSION;
 
-/// The [`LaunchPlan`] format this build writes for a run that is not single-job: format 1, which it
-/// reads the same as every build since format 1, so a rollback still launches it.
+/// The [`LaunchPlan`] format this build writes for a run with Nextflow profiles
+/// ([`LaunchPlan::profiles`]), single-job or not: a build that knows only
+/// [`SINGLE_JOB_LAUNCH_PLAN_VERSION`] would drop that field and launch the run without them, so it
+/// must leave such a plan parked.
+pub(crate) const PROFILES_LAUNCH_PLAN_VERSION: u32 = 3;
+
+/// The [`LaunchPlan`] format this build writes for a single-job run ([`LaunchPlan::single_job`])
+/// without profiles: a build that knows only [`TASKS_LAUNCH_PLAN_VERSION`] would drop that field
+/// and launch the run one Batch job per task, so it must leave such a plan parked.
+pub(crate) const SINGLE_JOB_LAUNCH_PLAN_VERSION: u32 = 2;
+
+/// The [`LaunchPlan`] format this build writes for a run that is neither single-job nor has
+/// profiles: format 1, which it reads the same as every build since format 1, so a rollback still
+/// launches it.
 pub(crate) const TASKS_LAUNCH_PLAN_VERSION: u32 = 1;
-
-/// The format a plan is written as: [`LAUNCH_PLAN_VERSION`] for a single-job run, else
-/// [`TASKS_LAUNCH_PLAN_VERSION`].
-pub(crate) fn launch_plan_version(single_job: bool) -> u32 {
-    if single_job {
-        LAUNCH_PLAN_VERSION
-    } else {
-        TASKS_LAUNCH_PLAN_VERSION
-    }
-}
 
 /// A run's launch request as submit settled it: checked, filled, pruned and validated, its inputs
 /// existence-checked and its samplesheets written. Parked verbatim (`pending_launch`) while the
@@ -129,8 +130,7 @@ pub(crate) fn launch_plan_version(single_job: bool) -> u32 {
 /// were submitted to, [`LaunchPlan::attempted_queues`], to look for what they may have started).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaunchPlan {
-    /// The plan's format (as written, [`launch_plan_version`]: [`LAUNCH_PLAN_VERSION`] for a
-    /// single-job run, else [`TASKS_LAUNCH_PLAN_VERSION`]).
+    /// The plan's format, as written ([`Self::format_version`]).
     pub version: u32,
     /// The workflow version the run launches (re-read at launch).
     pub version_id: String,
@@ -188,8 +188,8 @@ pub struct LaunchPlan {
     #[serde(default)]
     pub experiment_id: Option<String>,
     /// The run executes as one Batch job on one whole host, as submit resolved it
-    /// ([`crate::runs::single_job`]). Written only in format [`LAUNCH_PLAN_VERSION`]
-    /// ([`launch_plan_version`]): an older build would launch it one Batch job per task.
+    /// ([`crate::runs::single_job`]). Written only in format [`SINGLE_JOB_LAUNCH_PLAN_VERSION`] or
+    /// later ([`Self::format_version`]): an older build would launch it one Batch job per task.
     /// The same record as the run's anchor's (`RunSubmitted.single_job`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub single_job: Option<biffix_core::event::SingleJobUse>,
@@ -220,9 +220,29 @@ pub struct LaunchPlan {
     /// [`Self::launch_uncertain_at_micros`]. Additive, with no [`LAUNCH_PLAN_VERSION`] bump.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_answer_lost_at_micros: Option<i64>,
+    /// The run's effective Nextflow profiles (`BIFFIX_PROFILES`), as submit resolved them from the
+    /// version's defaults and the run's request; empty for a version without profiles. A plan
+    /// with any is written in format [`PROFILES_LAUNCH_PLAN_VERSION`] ([`Self::format_version`]): a
+    /// build that does not know the field would launch the run without them, so it leaves the plan
+    /// parked instead. A plan without any keeps the format it had before profiles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<String>,
 }
 
 impl LaunchPlan {
+    /// The format the plan is written as: [`PROFILES_LAUNCH_PLAN_VERSION`] for a run with profiles,
+    /// else [`SINGLE_JOB_LAUNCH_PLAN_VERSION`] for a single-job run, else
+    /// [`TASKS_LAUNCH_PLAN_VERSION`]: the oldest format that carries everything the plan holds.
+    pub(crate) fn format_version(&self) -> u32 {
+        if !self.profiles.is_empty() {
+            PROFILES_LAUNCH_PLAN_VERSION
+        } else if self.single_job.is_some() {
+            SINGLE_JOB_LAUNCH_PLAN_VERSION
+        } else {
+            TASKS_LAUNCH_PLAN_VERSION
+        }
+    }
+
     /// The job queue (ARN) the run's coordinator is submitted to: the deploy's coordinator queue,
     /// or, for a single-job run, its queue-class's queue as the deploy has it now. `Err` says why
     /// there is none (the queue-class was removed while the run waited).
@@ -2128,6 +2148,7 @@ mod tests {
                 vcpus: 32,
                 memory_mib: 61_184,
             }),
+            profiles: vec!["biffix".into()],
         };
         let json = serde_json::to_value(&plan).unwrap();
         assert_eq!(serde_json::from_value::<LaunchPlan>(json.clone()).unwrap(), plan);
@@ -2152,10 +2173,68 @@ mod tests {
         assert_eq!(serde_json::to_value(&plan).unwrap()["single_job"], old["single_job"]);
     }
 
+    /// A plan parked before profiles existed: no `profiles` key, no single-job run.
+    fn plan_before_profiles() -> serde_json::Value {
+        serde_json::json!({
+            "version": TASKS_LAUNCH_PLAN_VERSION,
+            "version_id": "abc:hash:0",
+            "actor": "u",
+            "submitter_label": null,
+            "params": {},
+            "input_uris": [],
+            "input_provenance": {},
+            "target": null,
+            "output_prefix": null,
+            "retries": null,
+            "keep_going": null,
+            "engine_session_id": null,
+            "resumed_from": null,
+            "run_name": null,
+            "dropped_inactive": [],
+            "input_tables": {},
+            "reference_bundle": null,
+            "sample_count": null,
+            "retention": null,
+            "images": [],
+        })
+    }
+
     #[test]
-    fn only_a_single_job_plan_is_written_in_the_newer_format() {
-        assert_eq!(launch_plan_version(false), TASKS_LAUNCH_PLAN_VERSION);
-        assert_eq!(launch_plan_version(true), LAUNCH_PLAN_VERSION);
-        const { assert!(LAUNCH_PLAN_VERSION > TASKS_LAUNCH_PLAN_VERSION) };
+    fn parked_plan_without_profiles_deserializes() {
+        // A plan parked before profiles existed (no `profiles` key) reads as none.
+        let read: LaunchPlan = serde_json::from_value(plan_before_profiles()).unwrap();
+        assert!(read.profiles.is_empty());
+        // ... and a plan with none writes no `profiles` key, as before.
+        assert!(serde_json::to_value(&read).unwrap().get("profiles").is_none());
+        let with = LaunchPlan { profiles: vec!["biffix".into()], ..read };
+        let json = serde_json::to_value(&with).unwrap();
+        assert_eq!(json["profiles"], serde_json::json!(["biffix"]));
+        assert_eq!(serde_json::from_value::<LaunchPlan>(json).unwrap(), with);
+    }
+
+    #[test]
+    fn only_a_single_job_or_profiles_plan_is_written_in_a_newer_format() {
+        let tasks: LaunchPlan = serde_json::from_value(plan_before_profiles()).unwrap();
+        let single_job = LaunchPlan {
+            single_job: Some(biffix_core::event::SingleJobUse {
+                queue_class: "single".into(),
+                instance_type: "c6id.8xlarge".into(),
+                vcpus: 32,
+                memory_mib: 61_184,
+            }),
+            ..tasks.clone()
+        };
+        let with_profiles =
+            |plan: &LaunchPlan| LaunchPlan { profiles: vec!["biffix".into()], ..plan.clone() };
+        assert_eq!(tasks.format_version(), TASKS_LAUNCH_PLAN_VERSION);
+        assert_eq!(single_job.format_version(), SINGLE_JOB_LAUNCH_PLAN_VERSION);
+        assert_eq!(with_profiles(&tasks).format_version(), PROFILES_LAUNCH_PLAN_VERSION);
+        assert_eq!(with_profiles(&single_job).format_version(), PROFILES_LAUNCH_PLAN_VERSION);
+        assert_eq!((TASKS_LAUNCH_PLAN_VERSION, SINGLE_JOB_LAUNCH_PLAN_VERSION), (1, 2));
+        assert_eq!(PROFILES_LAUNCH_PLAN_VERSION, 3);
+        // The newest this build reads; a build whose newest is single-job's refuses a profiles plan.
+        assert_eq!(LAUNCH_PLAN_VERSION, PROFILES_LAUNCH_PLAN_VERSION);
+        const { assert!(PROFILES_LAUNCH_PLAN_VERSION > SINGLE_JOB_LAUNCH_PLAN_VERSION) };
+        const { assert!(SINGLE_JOB_LAUNCH_PLAN_VERSION > TASKS_LAUNCH_PLAN_VERSION) };
     }
 }

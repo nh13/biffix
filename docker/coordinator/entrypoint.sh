@@ -35,6 +35,9 @@
 #   BIFFIX_SNAKEMAKE_CACHE  - Snakemake only: an s3:// prefix for the between-workflow output cache
 #                             (the version opted in with `cache: true`); set => `--cache` for the
 #                             workflow's `cache: True` rules.
+#   BIFFIX_PROFILES         - Nextflow only: the run's profiles, comma-joined in order (`-profile`);
+#                             unset whenever the run's list is empty (a version without profiles,
+#                             or with only `allowed` ones) (coordinator contract 3).
 #   BIFFIX_WORKER_IMAGE     - image the engine runs child jobs with (Snakemake --container-image,
 #                             Nextflow process.container): the version's default image, else (a
 #                             Snakemake version with none) this coordinator variant itself, except

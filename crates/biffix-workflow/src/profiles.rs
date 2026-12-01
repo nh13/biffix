@@ -190,6 +190,20 @@ impl FormProfiles {
         self.default.is_empty() && self.allowed.is_empty() && self.provides.is_empty()
     }
 
+    /// The coordinator contract a version with these profiles requires:
+    /// [`PROFILES_CONTRACT`](crate::runtime::PROFILES_CONTRACT) when it declares any, else none
+    /// (0), as [`QueueAssignment::coordinator_contract`](crate::queues::QueueAssignment::coordinator_contract)
+    /// does. A version with only `allowed` names requires it too: a coordinator from before it
+    /// would ignore the profiles a run requests once per-run requests exist, so the contract is
+    /// bumped now rather than in a change that otherwise needs none.
+    pub fn coordinator_contract(&self) -> u32 {
+        if self.is_empty() {
+            0
+        } else {
+            crate::runtime::PROFILES_CONTRACT
+        }
+    }
+
     /// Whether a run may request `name`: a default or allowed one.
     fn allows(&self, name: &str) -> bool {
         self.default.iter().chain(&self.allowed).any(|n| n == name)
@@ -322,6 +336,13 @@ mod tests {
         let mut p = FormProfiles::default();
         p.provides.insert("x".into(), vec![]);
         assert!(!p.is_empty());
+        assert_eq!(FormProfiles::default().coordinator_contract(), 0);
+        assert_eq!(
+            form(&["biffix"], &[]).coordinator_contract(),
+            crate::runtime::PROFILES_CONTRACT
+        );
+        // Allowed alone requires it too, ahead of per-run requests.
+        assert_eq!(form(&[], &["test"]).coordinator_contract(), crate::runtime::PROFILES_CONTRACT);
     }
 
     #[test]

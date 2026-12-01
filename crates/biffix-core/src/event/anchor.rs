@@ -227,6 +227,15 @@ pub struct RunSubmitted {
     /// single-job runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub single_job: Option<SingleJobUse>,
+    /// The Nextflow profiles the run applied (`-profile`), in the order passed: the version's
+    /// defaults, then those the run requested. Optional + additive: `None` for a run of a version
+    /// without profiles, and on anchors from before profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<Vec<String>>,
+    /// The profiles the run itself requested, beyond the version's defaults (`[]` for none), so a
+    /// re-run asks for the same. Optional + additive: `None` exactly when `profiles` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_profiles: Option<Vec<String>>,
 }
 
 /// How a single-job run was launched (see `RunSubmitted::single_job`): the queue-class it ran on,
@@ -317,6 +326,8 @@ impl RunSubmitted {
             submit_images: None,
             experiment_id: None,
             single_job: None,
+            profiles: None,
+            requested_profiles: None,
         }
     }
 }

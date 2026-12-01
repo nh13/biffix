@@ -46,8 +46,10 @@ async fn a_run_preparing_its_images_shows_where_each_is() {
     assert_eq!(preparing["images"][0]["declared_ref"], SAMTOOLS);
     assert_eq!(preparing["not_ready"].as_array().unwrap().len(), 1, "{v}");
     assert!(preparing["not_ready"][0].as_str().unwrap().contains(SAMTOOLS), "{v}");
-    // No anchor yet: no provenance, but the images the submit gave.
+    // No anchor yet: no provenance (nor profiles), but the images the submit gave.
     assert!(v.get("provenance").is_none(), "{v}");
+    assert!(v.get("profiles").is_none(), "{v}");
+    assert!(v.get("requested_profiles").is_none(), "{v}");
     assert_eq!(
         v["submit_images"],
         serde_json::json!([{"declared_ref": SAMTOOLS, "source_ref": format!("{SAMTOOLS}@sha256:5a")}])

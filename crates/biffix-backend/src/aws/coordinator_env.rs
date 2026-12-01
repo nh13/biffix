@@ -75,6 +75,8 @@ pub(crate) const EXECUTION: &str = "BIFFIX_EXECUTION";
 pub(crate) const SINGLE_JOB_CPUS: &str = "BIFFIX_SINGLE_JOB_CPUS";
 /// A single-job run's memory, MiB (the whole host's allocatable share).
 pub(crate) const SINGLE_JOB_MEMORY_MIB: &str = "BIFFIX_SINGLE_JOB_MEMORY_MIB";
+/// The Nextflow profiles the run applies, comma-joined (`-profile`).
+pub(crate) const PROFILES: &str = "BIFFIX_PROFILES";
 
 /// What every launch sends.
 #[cfg(test)]
@@ -114,6 +116,7 @@ pub(crate) const OPTIONAL: &[&str] = &[
     EXECUTION,
     SINGLE_JOB_CPUS,
     SINGLE_JOB_MEMORY_MIB,
+    PROFILES,
 ];
 
 /// What the coordinator job definitions (the templates every variant clones) set themselves: the
@@ -232,6 +235,8 @@ pub(crate) fn coordinator_env(
         (EXECUTION, single_job.map(|_| super::batch::SINGLE_JOB_EXECUTION.to_string())),
         (SINGLE_JOB_CPUS, single_job.map(|s| s.vcpus.to_string())),
         (SINGLE_JOB_MEMORY_MIB, single_job.map(|s| s.memory_mib.to_string())),
+        // The run's effective Nextflow profiles; none for a version without them.
+        (PROFILES, (!launch.profiles.is_empty()).then(|| launch.profiles.join(","))),
     ];
     Ok(fixed
         .into_iter()
@@ -277,8 +282,8 @@ pub(crate) fn coordinator_job_tags(
 }
 
 /// Refuse an environment whose container overrides Batch would reject for their size: the run's
-/// parameters (and source) and the version's queue assignment travel in it, so a large parameter
-/// set can exceed the limit.
+/// parameters (and source), the version's queue assignment and the run's Nextflow profiles travel
+/// in it, so a large parameter set can exceed the limit.
 pub(crate) fn check_overrides_size(env: &[(&str, String)]) -> Result<(), AwsError> {
     let environment: Vec<_> = env
         .iter()
@@ -291,11 +296,12 @@ pub(crate) fn check_overrides_size(env: &[(&str, String)]) -> Result<(), AwsErro
             |var: &str| env.iter().find(|(name, _)| *name == var).map_or(0, |(_, v)| v.len());
         let params = len_of(PARAMS);
         let queues = len_of(QUEUE_ASSIGNMENT);
+        let profiles = len_of(PROFILES);
         return Err(AwsError::Invalid(format!(
             "the run's settings are too large to launch: AWS Batch allows about {limit} characters \
              of coordinator environment and this run needs {size} ({params} of them parameters, \
-             {queues} the version's queue assignment); pass large values (long lists of files) as \
-             a samplesheet or an s3:// folder instead"
+             {queues} the version's queue assignment, {profiles} its Nextflow profiles); pass \
+             large values (long lists of files) as a samplesheet or an s3:// folder instead"
         )));
     }
     Ok(())
@@ -349,6 +355,7 @@ mod tests {
             },
             maps: None,
             single_job: None,
+            profiles: vec![],
         }
     }
 
@@ -536,8 +543,23 @@ mod tests {
                 image_map: "s3://proj/images.json".into(),
                 job_definitions: Some("s3://proj/job-definitions.json".into()),
             }),
+            profiles: vec!["biffix".into()],
             ..minimal_launch()
         }
+    }
+
+    #[test]
+    fn coordinator_env_profiles() {
+        // The effective profiles, comma-joined in order.
+        let one = CoordinatorLaunch { profiles: vec!["biffix".into()], ..minimal_launch() };
+        assert_eq!(env_map(&one)["BIFFIX_PROFILES"], "biffix");
+        let two = CoordinatorLaunch {
+            profiles: vec!["biffix".into(), "test".into()],
+            ..minimal_launch()
+        };
+        assert_eq!(env_map(&two)["BIFFIX_PROFILES"], "biffix,test");
+        // None: unset, so a run of a version without profiles is launched as before.
+        assert!(!env_map(&minimal_launch()).contains_key("BIFFIX_PROFILES"));
     }
 
     #[test]
@@ -626,6 +648,7 @@ mod tests {
                 by_name: [("ALIGN".to_string(), "cpu".to_string())].into(),
                 ..Default::default()
             },
+            profiles: vec!["biffix".into(), "test".into()],
             ..minimal_launch()
         };
         let env = coordinator_env(&launch, DEPLOY_INGEST_URL, DEPLOY_WORKER_REPO).unwrap();
@@ -637,7 +660,8 @@ mod tests {
                 assert!(m.contains("too large"), "{m}");
                 assert!(
                     m.contains(&format!(
-                        "({params} of them parameters, {queues} the version's queue assignment)"
+                        "({params} of them parameters, {queues} the version's queue \
+                         assignment, 11 its Nextflow profiles)"
                     )),
                     "{m}"
                 );

@@ -108,6 +108,9 @@ pub struct CoordinatorLaunch {
     /// requirements, overriding the template's, and as `BIFFIX_EXECUTION=single_job` with its
     /// size). `None`: the coordinator submits one Batch job per task.
     pub single_job: Option<super::ec2::Resources>,
+    /// The run's effective Nextflow profiles (`BIFFIX_PROFILES`, comma-joined), in order. Empty:
+    /// none (a version without profiles), and the variable is not sent.
+    pub profiles: Vec<String>,
 }
 
 /// Where a run's image map and its map of image to task job definition were written. A launch

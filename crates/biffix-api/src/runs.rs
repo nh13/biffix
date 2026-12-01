@@ -1278,6 +1278,16 @@ pub struct RunDetail {
     /// Absent when the store keeps no event log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<RunProvenance>,
+    /// The Nextflow profiles the run applied (`-profile`), in the order passed, from its submit
+    /// record. `None` when the run's submit record could not be read (or the run has not
+    /// launched); `[]` for a run that used none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<Vec<String>>,
+    /// The profiles the run itself requested beyond its version's defaults, so a re-run can ask
+    /// for the same. `None` when the run's submit record could not be read (or the run has not
+    /// launched); `[]` for a run that requested none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_profiles: Option<Vec<String>>,
     /// The images given at submit (`--image`), as pinned: from the run's anchor once it launched,
     /// else from when it was accepted (so a run that failed while preparing them has them too).
     /// Absent when the submit named none, or the store keeps no event log.

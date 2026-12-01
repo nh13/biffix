@@ -249,6 +249,9 @@ export const RUNS = [
     coordinator_job_id: 'coord-def456',
     output_prefix: 's3://imported-project/biffix/runs/run_01HGW2wgs30x/',
     params: { reference: 'hs38DH' },
+    // Its version's default Nextflow profile, and none the run asked for beyond it.
+    profiles: ['biffix'],
+    requested_profiles: [],
     dag_nodes: ['align', 'call'],
     dag_edges: [['align', 'call']],
     tasks: [

@@ -23,6 +23,8 @@ import { HIDDEN, ME, ME_LABEL, ME_SUB } from '../state.mjs';
 const RNASEQ_VERSION_ID = 'aabbccddeeff:v1';
 // A Snakemake version whose biffix.yaml allows single-job runs (the contract test sizes one).
 const WGS_VERSION_ID = '7a8b9c0d1e2f:dev1';
+// A version whose biffix.yaml declares `profiles:` (run run_01HGW2wgs30x applied its default).
+const UMI_VERSION_ID = '112233445566:v2';
 
 /** A version's current release (`VersionRelease::of`): what the list and the detail carry. */
 function releaseFields(id) {
@@ -134,6 +136,13 @@ function workflowDetail(v) {
   if (v.id === WGS_VERSION_ID) {
     const base = workflowDetailBase(v);
     return { ...base, form_schema: { ...base.form_schema, single_job: {} } };
+  }
+  if (v.id === UMI_VERSION_ID) {
+    const base = workflowDetailBase(v);
+    return {
+      ...base,
+      form_schema: { ...base.form_schema, profiles: { default: ['biffix'], allowed: [] } },
+    };
   }
   return workflowDetailBase(v);
 }

@@ -6463,6 +6463,16 @@
                   }
                 ]
               },
+              "profiles": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "The Nextflow profiles the run applied (`-profile`), in the order passed, from its submit\nrecord. `None` when the run's submit record could not be read (or the run has not\nlaunched); `[]` for a run that used none."
+              },
               "provenance": {
                 "oneOf": [
                   {
@@ -6484,6 +6494,16 @@
                     "type": "null"
                   }
                 ]
+              },
+              "requested_profiles": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "The profiles the run itself requested beyond its version's defaults, so a re-run can ask\nfor the same. `None` when the run's submit record could not be read (or the run has not\nlaunched); `[]` for a run that requested none."
               },
               "resumable": {
                 "type": "boolean",

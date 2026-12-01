@@ -17,6 +17,7 @@ use biffix_workflow::digest::is_sha256_hex;
 use biffix_workflow::engines::Engine;
 use biffix_workflow::formschema::FormSchema;
 use biffix_workflow::images::{ecr_coords_from_repo_uri, EcrCoords};
+use biffix_workflow::profiles::FormProfiles;
 use serde::Deserialize;
 
 /// How many times a registration freezes its version again after losing its build number to a
@@ -249,6 +250,23 @@ pub(crate) async fn prepare(
     } else {
         0
     });
+    // A version's Nextflow profiles are checked as the CLI checks them (and refused for
+    // Snakemake); a block that declares none (and provides nothing) is no profiles, as without it.
+    if form_schema.profiles.as_ref().is_some_and(FormProfiles::is_empty) {
+        form_schema.profiles = None;
+    }
+    if let Some(profiles) = &form_schema.profiles {
+        // The error names `profiles` (or `profiles.provides`) itself.
+        profiles
+            .validate(engine, &form_schema.fields)
+            .map_err(|e| ServiceError::Invalid(format!("invalid form_schema: {e}")))?;
+    }
+    // Likewise a version with profiles: a coordinator from before them would run without them.
+    // Keyed on any profile, `allowed` alone included, not only `default`: once runs may request
+    // an allowed name, an older coordinator would drop it (see `coordinator_contract`).
+    let recipe = recipe.with_coordinator_contract(
+        form_schema.profiles.as_ref().map_or(0, FormProfiles::coordinator_contract),
+    );
     let runtime_key = biffix_workflow::runtime::runtime_key(&recipe);
     if req.about_markdown.as_ref().is_some_and(|a| a.len() > biffix_api::MAX_ABOUT_BYTES) {
         return Err(ServiceError::Invalid(format!(
