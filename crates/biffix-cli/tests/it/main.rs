@@ -7,6 +7,7 @@ mod common;
 mod e2e;
 mod help_lint;
 mod inspect_memory;
+mod inspect_profiles;
 mod login;
 mod properties;
 mod refusals;

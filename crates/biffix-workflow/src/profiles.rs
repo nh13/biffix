@@ -143,6 +143,12 @@ impl ProfileDecl {
         check_lists(engine, &self.default, &self.allowed)
     }
 
+    /// Whether the block declares no profile at all (both lists empty): a version with no
+    /// profiles, as without the block.
+    pub fn is_empty(&self) -> bool {
+        self.default.is_empty() && self.allowed.is_empty()
+    }
+
     /// The profile sets registration evaluates the workflow under: the defaults alone, then the
     /// defaults plus each allowed name (duplicates dropped, order kept).
     pub fn passes(&self) -> Vec<Vec<String>> {
@@ -331,6 +337,13 @@ mod tests {
         );
         // No defaults: the first pass applies no profile.
         assert_eq!(decl(&[], &["test"]).passes(), vec![names(&[]), names(&["test"])]);
+    }
+
+    #[test]
+    fn an_empty_block_declares_nothing() {
+        assert!(decl(&[], &[]).is_empty());
+        assert!(!decl(&["biffix"], &[]).is_empty());
+        assert!(!decl(&[], &["test"]).is_empty());
     }
 
     #[test]

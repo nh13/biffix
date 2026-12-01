@@ -50,9 +50,12 @@ pub(crate) enum Command {
     /// block (all `workflows register` imports) and sets its `plugins:`.
     ///
     /// Nextflow runs `nextflow inspect` (the `nextflow` on your PATH; arguments after `--`, e.g.
-    /// `-profile docker`, go to it; run once per profile or params that change which processes run)
-    /// and `nextflow config` (given only the `-profile`) for the pipeline's plugins; if that fails,
-    /// it warns and leaves `plugins:` alone. Snakemake reads the workflow's files for
+    /// `-params-file p.json`, go to it) and `nextflow config` (given only the `-profile`) for the
+    /// pipeline's plugins, once per profile set biffix.yaml `profiles:` declares (the defaults,
+    /// then the defaults plus each allowed name), plus once with exactly a `-profile` given after
+    /// `--`, and merges what they find. Without `profiles:`, a failing `nextflow config` only
+    /// warns and leaves `plugins:` alone; with them, a `nextflow` that is missing or fails under
+    /// any set is an error. Snakemake reads the workflow's files for
     /// `aws_batch_container_image`; values that are not plain strings are listed for you to declare
     /// by hand.
     Inspect {
@@ -64,8 +67,8 @@ pub(crate) enum Command {
         /// edited).
         #[arg(long)]
         write: bool,
-        /// Arguments for `nextflow inspect` (after `--`; only `-profile` also reaches
-        /// `nextflow config`).
+        /// Arguments for `nextflow inspect` (after `--`; each run gets them; a `-profile` adds one
+        /// run with exactly that value, and is the only one `nextflow config` also gets).
         #[arg(last = true)]
         nextflow_args: Vec<String>,
     },
