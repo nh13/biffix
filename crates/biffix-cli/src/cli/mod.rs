@@ -55,7 +55,9 @@ pub(crate) enum Command {
     /// then the defaults plus each allowed name), plus once with exactly a `-profile` given after
     /// `--`, and merges what they find. Without `profiles:`, a failing `nextflow config` only
     /// warns and leaves `plugins:` alone; with them, a `nextflow` that is missing or fails under
-    /// any set is an error. Snakemake reads the workflow's files for
+    /// any set is an error. When a form field has a `show_if` or a prefill and `profiles:` has
+    /// defaults, `nextflow config` also runs once with no profile, to learn which params the
+    /// defaults set (a failure there only warns). Snakemake reads the workflow's files for
     /// `aws_batch_container_image`; values that are not plain strings are listed for you to declare
     /// by hand.
     Inspect {

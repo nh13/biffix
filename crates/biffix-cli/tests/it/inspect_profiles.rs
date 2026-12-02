@@ -116,15 +116,19 @@ fn inspect_profile_arg_adds_pass() {
             "-c /dev/null config -output json -profile docker ./main.nf",
         ]
     );
+    // No form field reads what the profiles provide (no `show_if`, no prefill), so the
+    // no-profile base pass is skipped.
+    assert_eq!(calls(bin.path(), "config "), Vec::<String>::new());
+    assert!(!stderr.contains("with no profile"), "{stderr}");
     // One progress line per set, for each command.
-    for (command, set, i) in [
-        ("inspect", "biffix", 1),
-        ("inspect", "biffix,ultra-accuracy", 2),
-        ("inspect", "docker", 3),
-        ("config", "docker", 3),
+    for (command, set, i, n) in [
+        ("inspect", "biffix", 1, 3),
+        ("inspect", "biffix,ultra-accuracy", 2, 3),
+        ("inspect", "docker", 3, 3),
+        ("config", "docker", 3, 3),
     ] {
         let line =
-            format!("[biffix] evaluating `nextflow {command}` with `-profile {set}` ({i}/3)");
+            format!("[biffix] evaluating `nextflow {command}` with `-profile {set}` ({i}/{n})");
         assert!(stderr.contains(&line), "{line}: {stderr}");
     }
 }
@@ -216,5 +220,83 @@ fn inspect_evaluates_a_subdirectory_entrypoint() {
             "-c /dev/null config -output json -profile biffix sub/main.nf",
             "-c /dev/null config -output json -profile biffix,ultra-accuracy sub/main.nf",
         ]
+    );
+}
+
+/// A stand-in whose `config` sets `mode` under `-profile biffix,ultra-accuracy` only, and logs
+/// each call (`calls.log`); its no-profile base pass is the call naming `__biffix_no_profile__`.
+const FAKE_MODE: &str = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/calls.log"
+[ "$1" = -c ] && shift 2
+case "$1 $*" in
+config*'-profile biffix,ultra-accuracy'*) echo '{"plugins": [], "params": {"mode": "fast"}}' ;;
+config*) echo '{"plugins": [], "params": {"mode": null}}' ;;
+inspect*) echo '{"processes": []}' ;;
+*) exit 9 ;;
+esac
+"#;
+
+/// A directory holding a stand-in `nextflow` running `script`.
+fn fake_running(script: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    let exe = bin.path().join("nextflow");
+    std::fs::write(&exe, script).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+const MODE_SCHEMA: &str =
+    r#"{"properties": {"mode": {"type": "string"}, "fasta": {"type": "string"}}}"#;
+
+/// `inspect` warns, as `register` does, of a form field shown or hidden by a param a declared
+/// profile sets, reading the no-profile base under a profile only biffix defines.
+#[test]
+fn inspect_warns_of_show_if_on_a_provided_param() {
+    let bin = fake_running(FAKE_MODE);
+    let manifest =
+        format!("{MANIFEST}form:\n  params:\n    fasta:\n      show_if: {{ mode: [fast] }}\n");
+    let dir = checkout(&[
+        ("biffix.yaml", &manifest),
+        ("main.nf", "workflow {}\n"),
+        ("nextflow_schema.json", MODE_SCHEMA),
+    ]);
+    let out = inspect(bin.path(), dir.path(), &[], &[]);
+    let stderr = succeeded(&out);
+    assert!(
+        stderr.contains(
+            "[biffix] warning: `fasta` is shown or hidden by `mode`, which profile \
+             `ultra-accuracy` sets"
+        ),
+        "{stderr}"
+    );
+    let base: Vec<String> = calls(bin.path(), "-c ")
+        .into_iter()
+        .filter(|c| c.contains("__biffix_no_profile__"))
+        .collect();
+    assert_eq!(base.len(), 1, "{base:?}");
+    assert!(base[0].ends_with(" config -output json -profile __biffix_no_profile__ ./main.nf"));
+}
+
+/// `inspect` warns of a prefill for a param a profile provides, which `register` refuses, and
+/// still succeeds.
+#[test]
+fn inspect_warns_of_prefill_a_profile_provides() {
+    let bin = fake_running(FAKE_MODE);
+    let manifest = format!("{MANIFEST}form:\n  params:\n    mode:\n      default: slow\n");
+    let dir = checkout(&[
+        ("biffix.yaml", &manifest),
+        ("main.nf", "workflow {}\n"),
+        ("nextflow_schema.json", MODE_SCHEMA),
+    ]);
+    let out = inspect(bin.path(), dir.path(), &[], &[]);
+    let stderr = succeeded(&out);
+    assert!(
+        stderr.contains(
+            "[biffix] warning: register will refuse this: biffix.yaml \
+             `form.params.mode.default`: profile `ultra-accuracy` sets `mode` (per `nextflow \
+             config`)"
+        ),
+        "{stderr}"
     );
 }

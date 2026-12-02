@@ -12,7 +12,7 @@ use biffix_workflow::formschema::{
 use biffix_workflow::manifest::{
     detect_engine, BiffixManifest, NEXTFLOW_MARKERS, SNAKEFILE_LOCATIONS,
 };
-use biffix_workflow::profiles::FormProfiles;
+use biffix_workflow::profiles::{prefill_advice, FormProfiles, ProfileError};
 
 use biffix_api::MAX_ABOUT_BYTES;
 
@@ -150,6 +150,61 @@ pub(crate) fn warn_undocumented_params(form: &FormSchema) {
     }
 }
 
+/// The warnings for form fields shown or hidden (`show_if`) by a param a profile sets
+/// (`form.profiles.provides`): the launch form decides from the param's default, not the profile's
+/// value. One per field and param, naming the profiles that set it. Empty without profiles.
+pub(crate) fn show_if_provided_warnings(form: &FormSchema) -> Vec<String> {
+    let Some(profiles) = &form.profiles else { return Vec::new() };
+    let mut out = Vec::new();
+    for field in &form.fields {
+        let mut seen = std::collections::BTreeSet::new();
+        for param in field.show_if.iter().map(|c| c.field.as_str()) {
+            if !seen.insert(param) {
+                continue;
+            }
+            let setters: Vec<String> = profiles
+                .provides
+                .iter()
+                .filter(|(_, params)| params.iter().any(|p| p == param))
+                .map(|(profile, _)| format!("`{profile}`"))
+                .collect();
+            let which = match setters.len() {
+                0 => continue,
+                1 => format!("profile {} sets", setters[0]),
+                _ => format!("profiles {} set", setters.join(", ")),
+            };
+            out.push(format!(
+                "`{}` is shown or hidden by `{param}`, which {which}; the launch form decides \
+                 from `{param}`'s default, not the profile's value",
+                field.name
+            ));
+        }
+    }
+    out
+}
+
+/// A refusal of the recorded profiles (`form.profiles`, [`FormProfiles::validate`]) as the CLI
+/// reports it: `biffix.yaml <e>`, except that a prefill for a param a profile provides leads with
+/// the `biffix.yaml` key the author wrote (`form.params.<param>.default`), not the recorded
+/// `profiles.provides` the CLI derived from `nextflow config`.
+pub(crate) fn profiles_refusal(e: &ProfileError) -> String {
+    match e {
+        ProfileError::PrefilledProvided { profile, param, default } => format!(
+            "biffix.yaml `form.params.{param}.default`: profile `{profile}` sets `{param}` (per \
+             `nextflow config`), so a run would submit the prefill over the profile's value. {}",
+            prefill_advice(profile, *default)
+        ),
+        other => format!("biffix.yaml {other}"),
+    }
+}
+
+/// Print (to stderr) [`show_if_provided_warnings`]. Advisory only.
+pub(crate) fn warn_show_if_provided(form: &FormSchema) {
+    for warning in show_if_provided_warnings(form) {
+        teprintln!("[biffix] warning: {warning}");
+    }
+}
+
 /// The workflow's manifest (`biffix.yaml`, or `manifest` when given; empty when absent) and its
 /// engine: the manifest's `engine`, else detected from `files` (the source the coordinator gets,
 /// so a name is matched case and all, and a Snakefile reached through a tracked symlink counts),
@@ -249,6 +304,7 @@ pub(crate) fn derive_form_schema(
             default: profiles.default.clone(),
             allowed: profiles.allowed.clone(),
             provides: Default::default(),
+            clears: Default::default(),
         });
     }
     Ok(form)
@@ -359,6 +415,51 @@ fn derive_baseline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn show_if_on_a_provided_param_is_warned_of() {
+        use biffix_workflow::formschema::{FormField, ShowIf};
+        let shown_by = |name: &str, on: &[&str]| FormField {
+            name: name.into(),
+            show_if: on
+                .iter()
+                .map(|f| ShowIf { field: (*f).into(), values: vec![serde_json::json!("x")] })
+                .collect(),
+            ..FormField::default()
+        };
+        let mut form = FormSchema {
+            fields: vec![
+                FormField { name: "mode".into(), ..FormField::default() },
+                shown_by("fasta", &["mode", "mode"]),
+                shown_by("other", &["plain"]),
+            ],
+            ..FormSchema::default()
+        };
+        // Without profiles nothing is warned of.
+        assert!(show_if_provided_warnings(&form).is_empty());
+        form.profiles = Some(FormProfiles {
+            default: vec!["biffix".into()],
+            allowed: vec!["test".into(), "fast".into()],
+            provides: [
+                ("biffix".to_string(), vec![]),
+                ("test".to_string(), vec!["mode".to_string()]),
+                ("fast".to_string(), vec![]),
+            ]
+            .into(),
+            clears: Default::default(),
+        });
+        assert_eq!(
+            show_if_provided_warnings(&form),
+            ["`fasta` is shown or hidden by `mode`, which profile `test` sets; the launch form \
+              decides from `mode`'s default, not the profile's value"]
+        );
+        form.profiles.as_mut().unwrap().provides.insert("fast".into(), vec!["mode".into()]);
+        assert_eq!(
+            show_if_provided_warnings(&form),
+            ["`fasta` is shown or hidden by `mode`, which profiles `fast`, `test` set; the launch \
+              form decides from `mode`'s default, not the profile's value"]
+        );
+    }
 
     fn snakefile() -> SourceFiles {
         SourceFiles::of(&["Snakefile"])
@@ -653,6 +754,7 @@ mod tests {
                 default: vec!["biffix".into(), "aws".into()],
                 allowed: vec!["ultra-accuracy".into()],
                 provides: Default::default(),
+                clears: Default::default(),
             })
         );
     }

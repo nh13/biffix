@@ -13,9 +13,12 @@
 //! defines them, the v2 parser in `-profile` order. Snakemake has no profiles in this sense, so a
 //! Snakemake workflow may not declare any.
 //!
-//! The lists travel on the version's FormSchema ([`FormProfiles`]). Its `provides` (the params
-//! each profile provides, names only) is reserved: empty for now, until the CLI fills it in a later
-//! change; the backend only re-validates what it is sent.
+//! The lists travel on the version's FormSchema ([`FormProfiles`]), with `provides`: the names of
+//! the params each default or allowed profile gives a value (names only, never the values), and
+//! `clears`: the params each allowed profile sets back to null. The CLI reads both at registration
+//! from `nextflow config` (each default against no profile, each allowed name against the
+//! defaults); the backend re-validates what it is sent. A form prefill for a provided param is
+//! refused: the UI submits a prefill explicitly, so it would override the profile's value.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -61,12 +64,21 @@ pub struct FormProfiles {
     /// Single names a run may add (each default may be requested too).
     #[serde(default)]
     pub allowed: Vec<String>,
-    /// A default or allowed profile → the names of the params it provides (a value the run
-    /// without it does not have). Names only: a value may hold the registering machine's paths.
-    /// Reserved: empty for now (the CLI fills it in a later change); the backend only
-    /// re-validates it.
+    /// A default or allowed profile → the names of the params it provides (a non-null value the
+    /// run without it does not have). Each default is keyed with what the defaults together
+    /// provide over no profile; each allowed name with what it adds to the defaults. Names only:
+    /// a value may hold the registering machine's paths. The backend checks that every key is a
+    /// default or allowed profile and every name a form field, never the Nextflow outdir (biffix
+    /// fills it for every run, over any profile's) and never a prefilled one
+    /// ([`FormProfiles::validate`]); the CLI also records each list sorted.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provides: BTreeMap<String, Vec<String>>,
+    /// An allowed profile → the names of the params it clears: non-null under the defaults, null
+    /// (or absent) under the defaults plus it. [`FormProfiles::provided`] counts none of them as
+    /// given once the profile is chosen. Names only, form fields only, never the Nextflow outdir,
+    /// as for `provides`; the CLI records each list sorted.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clears: BTreeMap<String, Vec<String>>,
 }
 
 /// Why a `profiles:` block, or a run's requested profiles, is not accepted. The messages name the
@@ -92,8 +104,46 @@ pub enum ProfileError {
         "`profiles.provides`: profile `{profile}` provides `{param}`, which is not a form field"
     )]
     UnknownField { profile: String, param: String },
+    #[error(
+        "`profiles.provides`: profile `{0}` provides `{outdir}`, the Nextflow outdir, which \
+         biffix fills for every run over any profile's value",
+        outdir = crate::validate::NEXTFLOW_OUTDIR_PARAM
+    )]
+    ProvidesOutdir(String),
+    #[error("`profiles.clears`: `{0}` is not an allowed profile")]
+    UnknownClearer(String),
+    #[error("`profiles.clears`: profile `{profile}` clears `{param}`, which is not a form field")]
+    UnknownClearedField { profile: String, param: String },
+    #[error(
+        "`profiles.clears`: profile `{0}` clears `{outdir}`, the Nextflow outdir, which biffix \
+         fills for every run over any profile's value",
+        outdir = crate::validate::NEXTFLOW_OUTDIR_PARAM
+    )]
+    ClearsOutdir(String),
+    #[error(
+        "`profiles.provides`: profile `{profile}` provides `{param}`, which the form prefills \
+         (`form.params.{param}.default`); a run would submit the prefill over the profile's \
+         value. {}",
+        prefill_advice(profile, *.default)
+    )]
+    PrefilledProvided {
+        profile: String,
+        param: String,
+        /// Whether `profile` is one of the defaults, which every run applies already.
+        default: bool,
+    },
     #[error("profile `{name}` is not one this version allows{}", allowed_note(.allowed))]
     NotAllowed { name: String, allowed: Vec<String> },
+}
+
+/// What to do about a form prefill for a param `profile` provides ([`ProfileError::PrefilledProvided`];
+/// `default`: whether `profile` is one of the defaults).
+pub fn prefill_advice(profile: &str, default: bool) -> String {
+    if default {
+        format!("Drop the prefill (the default profile `{profile}` already sets it)")
+    } else {
+        "Drop the prefill and set the value in a default profile (`profiles.default`)".to_string()
+    }
 }
 
 fn allowed_note(allowed: &[String]) -> String {
@@ -166,10 +216,14 @@ impl ProfileDecl {
 impl FormProfiles {
     /// Check the recorded profiles for a version of `engine` whose form has `fields`: the lists as
     /// [`ProfileDecl::validate`] checks them, every `provides` key a default or allowed name, and
-    /// every provided param a form field.
+    /// every provided param a form field without a prefill ([`FormField::prefill`]), never the
+    /// Nextflow outdir ([`NEXTFLOW_OUTDIR_PARAM`](crate::validate::NEXTFLOW_OUTDIR_PARAM)); every
+    /// `clears` key an allowed name and every cleared param a form field, never the outdir.
     pub fn validate(&self, engine: Engine, fields: &[FormField]) -> Result<(), ProfileError> {
         check_lists(engine, &self.default, &self.allowed)?;
         let field_names: BTreeSet<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+        let prefilled: BTreeSet<&str> =
+            fields.iter().filter(|f| f.prefill.is_some()).map(|f| f.name.as_str()).collect();
         for (profile, params) in &self.provides {
             if !self.allows(profile) {
                 return Err(ProfileError::UnknownProvider(profile.clone()));
@@ -180,14 +234,41 @@ impl FormProfiles {
                     param: param.clone(),
                 });
             }
+            if params.iter().any(|p| p == crate::validate::NEXTFLOW_OUTDIR_PARAM) {
+                return Err(ProfileError::ProvidesOutdir(profile.clone()));
+            }
+            if let Some(param) = params.iter().find(|p| prefilled.contains(p.as_str())) {
+                return Err(ProfileError::PrefilledProvided {
+                    profile: profile.clone(),
+                    param: param.clone(),
+                    default: self.default.contains(profile),
+                });
+            }
+        }
+        for (profile, params) in &self.clears {
+            if !self.allowed.contains(profile) {
+                return Err(ProfileError::UnknownClearer(profile.clone()));
+            }
+            if let Some(param) = params.iter().find(|p| !field_names.contains(p.as_str())) {
+                return Err(ProfileError::UnknownClearedField {
+                    profile: profile.clone(),
+                    param: param.clone(),
+                });
+            }
+            if params.iter().any(|p| p == crate::validate::NEXTFLOW_OUTDIR_PARAM) {
+                return Err(ProfileError::ClearsOutdir(profile.clone()));
+            }
         }
         Ok(())
     }
 
     /// Whether the recorded profiles declare nothing (no default, no allowed name, nothing
-    /// provided): a version with no profiles, as without them.
+    /// provided or cleared): a version with no profiles, as without them.
     pub fn is_empty(&self) -> bool {
-        self.default.is_empty() && self.allowed.is_empty() && self.provides.is_empty()
+        self.default.is_empty()
+            && self.allowed.is_empty()
+            && self.provides.is_empty()
+            && self.clears.is_empty()
     }
 
     /// The coordinator contract a version with these profiles requires:
@@ -411,11 +492,123 @@ mod tests {
         );
         assert!(err.to_string().contains("`outdir`"), "{err}");
 
+        // The Nextflow outdir is refused even as a form field: biffix fills it for every run.
+        let with_outdir =
+            [fields.clone(), vec![FormField { name: "outdir".into(), ..FormField::default() }]]
+                .concat();
+        let err = p.validate(Engine::Nextflow, &with_outdir).unwrap_err();
+        assert_eq!(err, ProfileError::ProvidesOutdir("test".into()));
+        assert_eq!(
+            err.to_string(),
+            "`profiles.provides`: profile `test` provides `outdir`, the Nextflow outdir, which \
+             biffix fills for every run over any profile's value"
+        );
+
         let mut p = form(&["biffix"], &["test"]);
         p.provides.insert("fast".into(), names(&["input"]));
         let err = p.validate(Engine::Nextflow, &fields).unwrap_err();
         assert_eq!(err, ProfileError::UnknownProvider("fast".into()));
         assert!(err.to_string().contains("`fast`"), "{err}");
+    }
+
+    #[test]
+    fn form_profiles_refuses_bad_clears() {
+        let fields = vec![
+            FormField { name: "genome".into(), ..FormField::default() },
+            FormField { name: "outdir".into(), ..FormField::default() },
+        ];
+        let mut p = form(&["biffix"], &["clear"]);
+        p.clears.insert("clear".into(), names(&["genome"]));
+        p.validate(Engine::Nextflow, &fields).unwrap();
+        assert!(!FormProfiles { clears: p.clears.clone(), ..FormProfiles::default() }.is_empty());
+
+        // Keyed by an allowed name only: a default is the base clears are read against.
+        for key in ["biffix", "fast"] {
+            let mut bad = form(&["biffix"], &["clear"]);
+            bad.clears.insert(key.into(), names(&["genome"]));
+            let err = bad.validate(Engine::Nextflow, &fields).unwrap_err();
+            assert_eq!(err, ProfileError::UnknownClearer(key.into()));
+            assert!(err.to_string().starts_with(&format!("`profiles.clears`: `{key}`")), "{err}");
+        }
+        let mut bad = form(&["biffix"], &["clear"]);
+        bad.clears.insert("clear".into(), names(&["nope"]));
+        let err = bad.validate(Engine::Nextflow, &fields).unwrap_err();
+        assert_eq!(
+            err,
+            ProfileError::UnknownClearedField { profile: "clear".into(), param: "nope".into() }
+        );
+        assert!(err.to_string().contains("clears `nope`, which is not a form field"), "{err}");
+        let mut bad = form(&["biffix"], &["clear"]);
+        bad.clears.insert("clear".into(), names(&["outdir"]));
+        let err = bad.validate(Engine::Nextflow, &fields).unwrap_err();
+        assert_eq!(err, ProfileError::ClearsOutdir("clear".into()));
+        assert!(err.to_string().contains("clears `outdir`, the Nextflow outdir"), "{err}");
+    }
+
+    #[test]
+    fn form_profiles_round_trip_omits_empty_clears() {
+        let mut p = form(&["biffix"], &["clear"]);
+        p.clears.insert("clear".into(), names(&["genome"]));
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"default": ["biffix"], "allowed": ["clear"],
+                               "clears": {"clear": ["genome"]}})
+        );
+        assert_eq!(serde_json::from_value::<FormProfiles>(json).unwrap(), p);
+    }
+
+    #[test]
+    fn form_profiles_refuses_prefill_of_provided_param() {
+        let fields = vec![
+            FormField {
+                name: "winnowr".into(),
+                prefill: Some(serde_json::json!(false)),
+                ..FormField::default()
+            },
+            FormField { name: "input".into(), ..FormField::default() },
+        ];
+        let mut p = form(&["biffix"], &["ultra-accuracy"]);
+        p.provides.insert("ultra-accuracy".into(), names(&["input"]));
+        p.validate(Engine::Nextflow, &fields).unwrap();
+
+        p.provides.insert("ultra-accuracy".into(), names(&["input", "winnowr"]));
+        let err = p.validate(Engine::Nextflow, &fields).unwrap_err();
+        assert_eq!(
+            err,
+            ProfileError::PrefilledProvided {
+                profile: "ultra-accuracy".into(),
+                param: "winnowr".into(),
+                default: false
+            }
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.starts_with("`profiles.provides`: ")
+                && msg.contains("`ultra-accuracy`")
+                && msg.contains("`winnowr`")
+                && msg.contains("set the value in a default profile"),
+            "{msg}"
+        );
+
+        // A default provider already sets it: the advice is only to drop the prefill.
+        let mut p = form(&["biffix"], &["ultra-accuracy"]);
+        p.provides.insert("biffix".into(), names(&["winnowr"]));
+        let err = p.validate(Engine::Nextflow, &fields).unwrap_err();
+        assert_eq!(
+            err,
+            ProfileError::PrefilledProvided {
+                profile: "biffix".into(),
+                param: "winnowr".into(),
+                default: true
+            }
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Drop the prefill (the default profile `biffix` already sets it)")
+                && !msg.contains("set the value in a default profile"),
+            "{msg}"
+        );
     }
 
     #[test]

@@ -33,8 +33,8 @@ export interface FormSchema {
   fields: FormField[];
   /**
    * Nextflow: the profiles every run applies and those a run may add (`profiles:` in
-   * `biffix.yaml`; see [`crate::profiles`]), and the params each provides (reserved: empty for
-   * now, filled by the CLI in a later change). Absent ⇒ runs pass no `-profile`.
+   * `biffix.yaml`; see [`crate::profiles`]), and the names of the params each provides.
+   * Absent ⇒ runs pass no `-profile`.
    */
   profiles?: FormProfiles | null;
   /**
@@ -316,14 +316,26 @@ export interface FormProfiles {
    */
   allowed?: string[];
   /**
+   * An allowed profile → the names of the params it clears: non-null under the defaults, null
+   * (or absent) under the defaults plus it. [`FormProfiles::provided`] counts none of them as
+   * given once the profile is chosen. Names only, form fields only, never the Nextflow outdir,
+   * as for `provides`; the CLI records each list sorted.
+   */
+  clears?: {
+    [k: string]: string[];
+  };
+  /**
    * Applied to every run, in this order.
    */
   default?: string[];
   /**
-   * A default or allowed profile → the names of the params it provides (a value the run
-   * without it does not have). Names only: a value may hold the registering machine's paths.
-   * Reserved: empty for now (the CLI fills it in a later change); the backend only
-   * re-validates it.
+   * A default or allowed profile → the names of the params it provides (a non-null value the
+   * run without it does not have). Each default is keyed with what the defaults together
+   * provide over no profile; each allowed name with what it adds to the defaults. Names only:
+   * a value may hold the registering machine's paths. The backend checks that every key is a
+   * default or allowed profile and every name a form field, never the Nextflow outdir (biffix
+   * fills it for every run, over any profile's) and never a prefilled one
+   * ([`FormProfiles::validate`]); the CLI also records each list sorted.
    */
   provides?: {
     [k: string]: string[];

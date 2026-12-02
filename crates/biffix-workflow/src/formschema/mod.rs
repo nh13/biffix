@@ -259,8 +259,8 @@ pub struct FormSchema {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub single_job: Option<crate::single_job::SingleJobSpec>,
     /// Nextflow: the profiles every run applies and those a run may add (`profiles:` in
-    /// `biffix.yaml`; see [`crate::profiles`]), and the params each provides (reserved: empty for
-    /// now, filled by the CLI in a later change). Absent ⇒ runs pass no `-profile`.
+    /// `biffix.yaml`; see [`crate::profiles`]), and the names of the params each provides.
+    /// Absent ⇒ runs pass no `-profile`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profiles: Option<crate::profiles::FormProfiles>,
 }

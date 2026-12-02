@@ -32,12 +32,34 @@ esac
 
 const ENGINE: &str = "engine: nextflow\nengine_version: \"25.10.4\"\n";
 
+/// A stand-in whose `config` resolves params per profile set: none and `biffix` leave `input`
+/// unset, `biffix,test` sets `input` and `shard_count`, and `biffix,ultra-accuracy` sets
+/// `winnowr` (and `outdir_extra`, which is no form field).
+const FAKE_PARAMS: &str = r#"#!/bin/sh
+[ "$1" = -c ] && shift 2
+[ "$1" = config ] || exit 9
+case "$*" in
+*'-profile biffix,test'*) echo '{"params": {"input": "/x/in.csv", "shard_count": 4, "winnowr": true}}' ;;
+*'-profile biffix,ultra-accuracy'*) echo '{"params": {"input": null, "winnowr": false, "outdir_extra": 1, "shard_count": 1}}' ;;
+*) echo '{"params": {"input": null, "shard_count": 1, "winnowr": true}}' ;;
+esac
+"#;
+
+/// The nf-schema the profile-params checkouts ship: the params `FAKE_PARAMS` resolves.
+const SCHEMA: &str = r#"{"properties": {"input": {"type": "string"},
+  "shard_count": {"type": "integer"}, "winnowr": {"type": "boolean"}}}"#;
+
 /// A directory holding the stand-in `nextflow`.
 fn fake_nextflow() -> tempfile::TempDir {
+    fake_nextflow_running(FAKE)
+}
+
+/// A directory holding a stand-in `nextflow` running `script`.
+fn fake_nextflow_running(script: &str) -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
     let bin = tempfile::tempdir().unwrap();
     let exe = bin.path().join("nextflow");
-    std::fs::write(&exe, FAKE).unwrap();
+    std::fs::write(&exe, script).unwrap();
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     bin
 }
@@ -175,7 +197,9 @@ async fn register_sends_profiles() {
     assert_eq!(seen.registered.len(), 1);
     assert_eq!(
         seen.registered[0]["form_schema"]["profiles"],
-        json!({"default": ["biffix"], "allowed": ["ultra-accuracy"]})
+        // Every default and allowed name is keyed, providing nothing here (no `params`).
+        json!({"default": ["biffix"], "allowed": ["ultra-accuracy"],
+               "provides": {"biffix": [], "ultra-accuracy": []}})
     );
     // Read back once, to make sure the deployment kept them.
     assert_eq!(seen.reads.len(), 1, "{:?}", seen.reads);
@@ -252,4 +276,200 @@ async fn register_fails_on_rejected_profile() {
         assert!(err.contains(want), "{block}: {err}");
         assert!(seen.lock().unwrap().registered.is_empty(), "{block}");
     }
+}
+
+/// Register records, for each profile, the names of the form params it provides: each allowed
+/// name against the defaults, the defaults against no profile. Values are never sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn register_records_provides() {
+    let bin = fake_nextflow_running(FAKE_PARAMS);
+    let manifest =
+        format!("{ENGINE}profiles:\n  default: [biffix]\n  allowed: [test, ultra-accuracy]\n");
+    let dir = committed(&[
+        ("biffix.yaml", &manifest),
+        ("main.nf", "workflow {}\n"),
+        ("nextflow_schema.json", SCHEMA),
+    ]);
+    let (base, seen) = deployment(false).await;
+    let out = register(bin.path(), &base, dir.path()).await;
+    assert!(out.status.success(), "{}", stderr(&out));
+    let seen = seen.lock().unwrap();
+    let profiles = &seen.registered[0]["form_schema"]["profiles"];
+    assert_eq!(
+        profiles["provides"],
+        json!({"biffix": [], "test": ["input", "shard_count"], "ultra-accuracy": ["winnowr"]}),
+        "{profiles}"
+    );
+    assert!(!seen.registered[0].to_string().contains("/x/in.csv"));
+}
+
+/// Register records, for each allowed profile that sets a param the defaults give a value back to
+/// null, the names it clears; one that clears nothing is not keyed.
+#[tokio::test(flavor = "multi_thread")]
+async fn register_records_clears() {
+    let script = FAKE_PARAMS.replacen(
+        "\n*) echo",
+        "\n*'-profile biffix,clear'*) echo '{\"params\": {\"input\": null, \"shard_count\": null}}' ;;\n*) echo",
+        1,
+    );
+    let bin = fake_nextflow_running(&script);
+    let manifest = format!("{ENGINE}profiles:\n  default: [biffix]\n  allowed: [test, clear]\n");
+    let dir = committed(&[
+        ("biffix.yaml", &manifest),
+        ("main.nf", "workflow {}\n"),
+        ("nextflow_schema.json", SCHEMA),
+    ]);
+    let (base, seen) = deployment(false).await;
+    let out = register(bin.path(), &base, dir.path()).await;
+    assert!(out.status.success(), "{}", stderr(&out));
+    let seen = seen.lock().unwrap();
+    let profiles = &seen.registered[0]["form_schema"]["profiles"];
+    assert_eq!(profiles["clears"], json!({"clear": ["shard_count", "winnowr"]}), "{profiles}");
+    assert_eq!(profiles["provides"]["clear"], json!([]), "{profiles}");
+}
+
+/// Every `nextflow config` register runs, the no-profile base pass included, targets
+/// `./main.nf`: Nextflow resolves a bare `main.nf`'s base dir to `/`, so a pipeline's
+/// `includeConfig "${projectDir}/…"` would fail there. The stand-in refuses a bare target.
+#[tokio::test(flavor = "multi_thread")]
+async fn register_targets_the_entrypoint_from_the_checkout() {
+    let strict = FAKE_PARAMS.replacen(
+        "[ \"$1\" = config ] || exit 9\n",
+        "[ \"$1\" = config ] || exit 9\n\
+         case \" $* \" in *' main.nf '*) echo 'bare main.nf target' >&2; exit 7 ;; esac\n",
+        1,
+    );
+    let bin = fake_nextflow_running(&strict);
+    let manifest =
+        format!("{ENGINE}profiles:\n  default: [biffix]\n  allowed: [test, ultra-accuracy]\n");
+    let dir = committed(&[
+        ("biffix.yaml", &manifest),
+        ("main.nf", "workflow {}\n"),
+        ("nextflow_schema.json", SCHEMA),
+    ]);
+    let (base, seen) = deployment(false).await;
+    let out = register(bin.path(), &base, dir.path()).await;
+    let err = stderr(&out);
+    assert!(out.status.success(), "{err}");
+    assert!(!err.contains("bare main.nf target"), "{err}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.registered[0]["form_schema"]["profiles"]["provides"]["test"],
+        json!(["input", "shard_count"])
+    );
+}
+
+/// A form prefill for a param a profile provides would be submitted over the profile's value:
+/// refused before anything is sent, naming the param, the profile and where the value belongs.
+#[tokio::test(flavor = "multi_thread")]
+async fn register_refuses_prefill_a_profile_provides() {
+    let bin = fake_nextflow_running(FAKE_PARAMS);
+    let manifest = format!(
+        "{ENGINE}profiles:\n  default: [biffix]\n  allowed: [ultra-accuracy]\n\
+         form:\n  params:\n    winnowr:\n      default: false\n"
+    );
+    let dir = committed(&[
+        ("biffix.yaml", &manifest),
+        ("main.nf", "workflow {}\n"),
+        ("nextflow_schema.json", SCHEMA),
+    ]);
+    let (base, seen) = deployment(false).await;
+    let out = register(bin.path(), &base, dir.path()).await;
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(6), "{err}");
+    assert!(
+        err.contains(
+            "biffix.yaml `form.params.winnowr.default`: profile `ultra-accuracy` sets `winnowr` \
+             (per `nextflow config`), so a run would submit the prefill over the profile's \
+             value. Drop the prefill and set the value in a default profile \
+             (`profiles.default`)"
+        ),
+        "{err}"
+    );
+    assert!(seen.lock().unwrap().registered.is_empty());
+}
+
+/// The no-profile base pass runs under a profile only biffix defines, so a pipeline `standard`
+/// profile (which no run with defaults applies) does not hide what the defaults set; when that
+/// pass fails, register only warns and records the defaults as setting nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn register_base_pass_skips_standard_and_may_fail() {
+    // `biffix` and `standard` both set `shard_count: 4`; with no `-profile` the stand-in applies
+    // `standard`, as Nextflow does.
+    let script = |base: &str| {
+        format!(
+            r#"#!/bin/sh
+[ "$1" = -c ] && shift 2
+[ "$1" = config ] || exit 9
+case "$*" in
+*'-profile __biffix_no_profile__'*) {base} ;;
+*'-profile biffix,test'*) echo '{{"params": {{"input": "/x/in.csv", "shard_count": 4}}}}' ;;
+*'-profile biffix'*) echo '{{"params": {{"input": null, "shard_count": 4}}}}' ;;
+*) echo '{{"params": {{"input": null, "shard_count": 4}}}}' ;;
+esac
+"#
+        )
+    };
+    let manifest = format!("{ENGINE}profiles:\n  default: [biffix]\n  allowed: [test]\n");
+    let files = [
+        ("biffix.yaml", manifest.as_str()),
+        ("main.nf", "workflow {}\n"),
+        ("nextflow_schema.json", SCHEMA),
+    ];
+    for (base, want, warned) in [
+        (
+            r#"echo '{"params": {"input": null, "shard_count": 1}}'"#,
+            json!({"biffix": ["shard_count"], "test": ["input"]}),
+            false,
+        ),
+        ("echo 'ERROR ~ boom' >&2; exit 1", json!({"biffix": [], "test": ["input"]}), true),
+    ] {
+        let bin = fake_nextflow_running(&script(base));
+        let dir = committed(&files);
+        let (url, seen) = deployment(false).await;
+        let out = register(bin.path(), &url, dir.path()).await;
+        let err = stderr(&out);
+        assert!(out.status.success(), "{err}");
+        assert_eq!(seen.lock().unwrap().registered[0]["form_schema"]["profiles"]["provides"], want);
+        assert_eq!(
+            err.contains(
+                "[biffix] warning: evaluating the pipeline with no profile (to find which params \
+                 the default profiles set) failed: "
+            ) && err.contains(
+                "the default profiles are recorded as setting no params, so the form will ask \
+                 for them"
+            ),
+            warned,
+            "{err}"
+        );
+    }
+}
+
+/// A form field shown or hidden by a param a profile sets is warned of: the launch form decides
+/// from the param's default. The registration goes ahead.
+#[tokio::test(flavor = "multi_thread")]
+async fn register_warns_of_show_if_on_a_provided_param() {
+    let bin = fake_nextflow_running(FAKE_PARAMS);
+    let manifest = format!(
+        "{ENGINE}profiles:\n  default: [biffix]\n  allowed: [ultra-accuracy]\n\
+         form:\n  params:\n    shard_count:\n      show_if: {{ winnowr: [true] }}\n"
+    );
+    let dir = committed(&[
+        ("biffix.yaml", &manifest),
+        ("main.nf", "workflow {}\n"),
+        ("nextflow_schema.json", SCHEMA),
+    ]);
+    let (base, seen) = deployment(false).await;
+    let out = register(bin.path(), &base, dir.path()).await;
+    let err = stderr(&out);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains(
+            "[biffix] warning: `shard_count` is shown or hidden by `winnowr`, which profile \
+             `ultra-accuracy` sets; the launch form decides from `winnowr`'s default, not the \
+             profile's value"
+        ),
+        "{err}"
+    );
+    assert_eq!(seen.lock().unwrap().registered.len(), 1);
 }

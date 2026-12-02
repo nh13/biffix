@@ -2,7 +2,9 @@
 //! nf-schema). The coordinator runs Nextflow offline, so they must be in the version's runtime
 //! layer: `biffix inspect` reads them from the pipeline (`nextflow config`) into `biffix.yaml`'s
 //! `plugins:`, `register` checks that list against the pipeline the same way, and pins each by the
-//! sha256 of its registry zip for the runtime build.
+//! sha256 of its registry zip for the runtime build. Under declared profiles, the same runs also
+//! give each set's params, which [`crate::local::profile_params`] turns into what each profile
+//! provides.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,9 +17,11 @@ use biffix_workflow::runtime::{
     parse_plugin_specs, plugin_zip_url, recipe_for, RuntimeRecipe, RUNTIME_NEXTFLOW_PLUGINS,
 };
 use reqwest::StatusCode;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::error::{CliError, CliResult};
+use crate::local::profile_params::{Params, SetParams};
 use crate::local::profile_sets::{
     announce, profile_flag, profile_label, profile_sets, under_profile,
 };
@@ -61,7 +65,7 @@ impl NextflowError {
 }
 
 /// The Nextflow launcher: the `nextflow` on the PATH.
-const NEXTFLOW: &str = "nextflow";
+pub(crate) const NEXTFLOW: &str = "nextflow";
 
 /// The variables that turn on Nextflow's agent mode from 26.04, any of them truthy (Nextflow's
 /// `SysEnv.isAgentMode`). It prints `[PIPELINE]`/`[WORKDIR]`/`[SUCCESS]` lines to stdout around a
@@ -101,7 +105,7 @@ pub(crate) fn nextflow_target(entrypoint: Option<&str>) -> String {
 /// Run `<nextflow> [<global>] <command> <args> <target>` in `root`; its stdout. `global` are
 /// options before the command (Nextflow's `-c` is one); `target` is the entrypoint
 /// ([`nextflow_target`]).
-fn try_run_nextflow(
+pub(crate) fn try_run_nextflow(
     nextflow: &str,
     root: &Path,
     global: &[String],
@@ -160,26 +164,54 @@ pub(crate) fn json_document(stdout: &str) -> &str {
     stdout
 }
 
-/// The `plugins` list of `nextflow config -output json`'s document (none when it has no key).
-fn plugins_of_config_json(json: &str) -> CliResult<Vec<String>> {
-    let doc: serde_json::Value = serde_json::from_str(json_document(json)).map_err(|e| {
-        CliError::Unclassified(format!("`nextflow config` printed no JSON document: {e}"))
-    })?;
-    match doc.get("plugins") {
-        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
-        Some(serde_json::Value::Array(items)) => items
-            .iter()
-            .map(|i| {
-                i.as_str().map(str::to_string).ok_or_else(|| {
-                    CliError::Unclassified(format!(
-                        "`nextflow config`: a plugin is not a string: {i}"
-                    ))
+/// The keys biffix reads of `nextflow config -output json`'s document, parsed once per run; each
+/// is checked only when read ([`Self::plugins`], [`Self::params`]), so a bad `params` never fails
+/// a pipeline whose params are not read.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ConfigDoc {
+    #[serde(default)]
+    plugins: Option<serde_json::Value>,
+    #[serde(default)]
+    params: Option<serde_json::Value>,
+}
+
+impl ConfigDoc {
+    /// The document `nextflow config -output json` printed ([`json_document`]).
+    pub(crate) fn parse(stdout: &str) -> CliResult<Self> {
+        serde_json::from_str(json_document(stdout)).map_err(|e| {
+            CliError::Unclassified(format!("`nextflow config` printed no JSON document: {e}"))
+        })
+    }
+
+    /// Its `plugins` list (none when it has no key).
+    fn plugins(&self) -> CliResult<Vec<String>> {
+        match &self.plugins {
+            None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+            Some(serde_json::Value::Array(items)) => items
+                .iter()
+                .map(|i| {
+                    i.as_str().map(str::to_string).ok_or_else(|| {
+                        CliError::Unclassified(format!(
+                            "`nextflow config`: a plugin is not a string: {i}"
+                        ))
+                    })
                 })
-            })
-            .collect(),
-        Some(other) => Err(CliError::Unclassified(format!(
-            "`nextflow config`: `plugins` is not a list: {other}"
-        ))),
+                .collect(),
+            Some(other) => Err(CliError::Unclassified(format!(
+                "`nextflow config`: `plugins` is not a list: {other}"
+            ))),
+        }
+    }
+
+    /// Its `params` map (empty when it has no key), moved out.
+    pub(crate) fn params(self) -> CliResult<Params> {
+        match self.params {
+            None | Some(serde_json::Value::Null) => Ok(Params::new()),
+            Some(serde_json::Value::Object(m)) => Ok(m),
+            Some(other) => Err(CliError::Unclassified(format!(
+                "`nextflow config`: `params` is not a map: {other}"
+            ))),
+        }
     }
 }
 
@@ -193,24 +225,53 @@ fn plugins_of_config_json(json: &str) -> CliResult<Vec<String>> {
 /// naming both sets: the runtime carries one version of each. biffix's own runtime plugins are
 /// exempt from that comparison (each spec is still checked against the runtime's pin,
 /// [`pipeline_plugins`]). `biffix inspect` and `register` both read them this way.
+///
+/// With `passes`, each set's params come back too, read from the same runs, for the names each
+/// profile provides ([`crate::local::profile_params`]); without, none.
 pub(crate) fn detect(
     root: &Path,
     target: &str,
     args: &[String],
     engine_version: Option<&str>,
     passes: &[Vec<String>],
-) -> Result<Vec<String>, NextflowError> {
-    detect_with(NEXTFLOW, root, target, args, engine_version, passes)
+) -> Result<(Vec<String>, SetParams), NextflowError> {
+    evaluate_with(NEXTFLOW, root, target, args, engine_version, passes)
 }
 
-fn detect_with(
+/// The `-c` ahead of `nextflow config` for the profile set `set` ([`EMPTY_CONFIG`] under one).
+fn config_global(set: &[String]) -> Vec<String> {
+    if set.is_empty() {
+        Vec::new()
+    } else {
+        vec!["-c".to_string(), EMPTY_CONFIG.to_string()]
+    }
+}
+
+/// `nextflow <global> config -output json <target>` in `root` under the profile set `profiles`,
+/// parsed ([`ConfigDoc`]).
+pub(crate) fn config_doc(
+    nextflow: &str,
+    root: &Path,
+    global: &[String],
+    target: &str,
+    profiles: &[String],
+) -> Result<ConfigDoc, NextflowError> {
+    let args =
+        [["-output".to_string(), "json".to_string()].as_slice(), &profile_flag(profiles)].concat();
+    let json = try_run_nextflow(nextflow, root, global, "config", &args, target)?;
+    ConfigDoc::parse(&json).map_err(NextflowError::Failed)
+}
+
+/// [`detect`], with `nextflow` for the binary.
+fn evaluate_with(
     nextflow: &str,
     root: &Path,
     target: &str,
     args: &[String],
     engine_version: Option<&str>,
     passes: &[Vec<String>],
-) -> Result<Vec<String>, NextflowError> {
+) -> Result<(Vec<String>, SetParams), NextflowError> {
+    let mut params = Vec::new();
     // Every spec any set declares, biffix's own included: `pipeline_plugins` checks each.
     let mut declared = BTreeSet::new();
     // Each plugin id → the first spec declaring it and the set it was declared under.
@@ -218,16 +279,13 @@ fn detect_with(
     let sets = profile_sets(passes, args).map_err(NextflowError::Invalid)?;
     for (i, set) in sets.iter().enumerate() {
         announce(!passes.is_empty(), "config", set, i + 1, sets.len());
-        let global = if set.is_empty() {
-            Vec::new()
-        } else {
-            vec!["-c".to_string(), EMPTY_CONFIG.to_string()]
-        };
-        let config_args =
-            [["-output".to_string(), "json".to_string()].as_slice(), &profile_flag(set)].concat();
-        let one = try_run_nextflow(nextflow, root, &global, "config", &config_args, target)
-            .and_then(|json| plugins_of_config_json(&json).map_err(NextflowError::Failed))
-            .map_err(|e| if passes.is_empty() { e } else { under_profile(set, e) })?;
+        let named = |e| if passes.is_empty() { e } else { under_profile(set, e) };
+        let doc = config_doc(nextflow, root, &config_global(set), target, set).map_err(named)?;
+        let one = doc.plugins().map_err(|e| named(NextflowError::Failed(e)))?;
+        if !passes.is_empty() {
+            let p = doc.params().map_err(|e| named(NextflowError::Failed(e)))?;
+            params.push((set.clone(), p));
+        }
         for spec in one {
             let id = split_spec(&spec).0;
             // biffix's own resolve to the runtime's version, unversioned or pinned to it; any
@@ -258,7 +316,8 @@ fn detect_with(
         }
     }
     let declared: Vec<String> = declared.into_iter().collect();
-    pipeline_plugins(&declared, engine_version).map_err(NextflowError::Invalid)
+    let plugins = pipeline_plugins(&declared, engine_version).map_err(NextflowError::Invalid)?;
+    Ok((plugins, params))
 }
 
 /// The plugins a pipeline declares (`nextflow config`'s `plugins`) as `biffix.yaml`'s `plugins:`
@@ -378,13 +437,16 @@ fn config_text_plugins(text: &str) -> Vec<String> {
 /// beyond biffix's own plugins and `listed` is only a warning (the text read misses
 /// `includeConfig`). A `nextflow config` that fails is also only a warning. Both are warnings
 /// only when no profiles are declared (`passes` empty); with them, either is an error.
+///
+/// With `passes`, the answer is each set's params ([`Params`], read from the same runs, as
+/// [`detect`] returns them). Without, it is empty.
 pub(crate) fn check_declared(
     root: &Path,
     entrypoint: &str,
     listed: &[(String, String)],
     engine_version: &str,
     passes: &[Vec<String>],
-) -> CliResult<()> {
+) -> CliResult<SetParams> {
     check_declared_with(NEXTFLOW, root, entrypoint, listed, engine_version, passes)
 }
 
@@ -395,22 +457,16 @@ fn check_declared_with(
     listed: &[(String, String)],
     engine_version: &str,
     passes: &[Vec<String>],
-) -> CliResult<()> {
+) -> CliResult<SetParams> {
     let lists = || listed.iter().map(|(id, v)| format!("{id}@{v}")).collect::<Vec<_>>().join(", ");
     let target = nextflow_target(Some(entrypoint));
-    match detect_with(nextflow, root, &target, &[], Some(engine_version), passes) {
-        Ok(detected) => {
+    match evaluate_with(nextflow, root, &target, &[], Some(engine_version), passes) {
+        Ok((detected, params)) => {
             let missing = undeclared(&detected, listed);
-            if missing.is_empty() {
-                return Ok(());
+            if !missing.is_empty() {
+                return Err(missing_error(&missing, &lists()));
             }
-            Err(CliError::InvalidInput(format!(
-                "the pipeline declares Nextflow plugins biffix.yaml `plugins:` does not list at \
-                 that version: {} (biffix.yaml lists [{}]); biffix runs Nextflow offline, so \
-                 every run would fail. Run `biffix inspect --write` to set `plugins:`",
-                missing.join(", "),
-                lists()
-            )))
+            Ok(params)
         }
         // What it declares cannot run offline whatever `plugins:` lists.
         Err(NextflowError::Invalid(e) | NextflowError::Required(e)) => Err(e),
@@ -419,45 +475,61 @@ fn check_declared_with(
                 "[biffix] warning: could not read the pipeline's Nextflow plugins to check \
                  biffix.yaml `plugins:` against them: {e}"
             );
-            Ok(())
+            Ok(Vec::new())
         }
         Err(NextflowError::NotInstalled) => {
-            // The entrypoint's directory, or the entrypoint itself when it names one.
-            let entry = root.join(entrypoint);
-            let dir = if entry.is_dir() {
-                entry
-            } else {
-                entry.parent().map_or_else(|| root.to_path_buf(), Path::to_path_buf)
-            };
-            let Ok(text) = std::fs::read_to_string(dir.join("nextflow.config")) else {
-                return Ok(());
-            };
-            let ids: BTreeSet<&str> = listed.iter().map(|(id, _)| id.as_str()).collect();
-            let missing: Vec<String> = config_text_plugins(&text)
-                .into_iter()
-                .filter(|spec| {
-                    let (id, version) = split_spec(spec);
-                    !RUNTIME_NEXTFLOW_PLUGINS.contains(&id)
-                        && if version.is_empty() {
-                            !ids.contains(id)
-                        } else {
-                            !listed.iter().any(|(i, v)| i == id && v == version)
-                        }
-                })
-                .collect();
-            if !missing.is_empty() {
-                teprintln!(
-                    "[biffix] warning: nextflow.config declares Nextflow plugins biffix.yaml \
-                     `plugins:` does not list: {} (biffix.yaml lists [{}]); runs would fail \
-                     (biffix runs Nextflow offline). `nextflow` is not on your PATH, so only \
-                     nextflow.config's text was read; run `biffix inspect --write` where Nextflow \
-                     is installed",
-                    missing.join(", "),
-                    lists()
-                );
-            }
-            Ok(())
+            warn_from_config_text(root, entrypoint, listed, &lists());
+            Ok(Vec::new())
         }
+    }
+}
+
+/// The error for `missing`, plugins the pipeline declares that `biffix.yaml` (listing `lists`)
+/// does not.
+fn missing_error(missing: &[String], lists: &str) -> CliError {
+    CliError::InvalidInput(format!(
+        "the pipeline declares Nextflow plugins biffix.yaml `plugins:` does not list at \
+         that version: {} (biffix.yaml lists [{lists}]); biffix runs Nextflow offline, so \
+         every run would fail. Run `biffix inspect --write` to set `plugins:`",
+        missing.join(", "),
+    ))
+}
+
+/// Without `nextflow`: warn about the plugins `nextflow.config` next to the entrypoint names, as
+/// text, beyond biffix's own and `listed` (`lists`).
+fn warn_from_config_text(root: &Path, entrypoint: &str, listed: &[(String, String)], lists: &str) {
+    // The entrypoint's directory, or the entrypoint itself when it names one.
+    let entry = root.join(entrypoint);
+    let dir = if entry.is_dir() {
+        entry
+    } else {
+        entry.parent().map_or_else(|| root.to_path_buf(), Path::to_path_buf)
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("nextflow.config")) else {
+        return;
+    };
+    let ids: BTreeSet<&str> = listed.iter().map(|(id, _)| id.as_str()).collect();
+    let missing: Vec<String> = config_text_plugins(&text)
+        .into_iter()
+        .filter(|spec| {
+            let (id, version) = split_spec(spec);
+            !RUNTIME_NEXTFLOW_PLUGINS.contains(&id)
+                && if version.is_empty() {
+                    !ids.contains(id)
+                } else {
+                    !listed.iter().any(|(i, v)| i == id && v == version)
+                }
+        })
+        .collect();
+    if !missing.is_empty() {
+        teprintln!(
+            "[biffix] warning: nextflow.config declares Nextflow plugins biffix.yaml \
+             `plugins:` does not list: {} (biffix.yaml lists [{lists}]); runs would fail \
+             (biffix runs Nextflow offline). `nextflow` is not on your PATH, so only \
+             nextflow.config's text was read; run `biffix inspect --write` where Nextflow \
+             is installed",
+            missing.join(", "),
+        );
     }
 }
 
@@ -616,6 +688,19 @@ mod tests {
 
     fn strings(list: &[&str]) -> Vec<String> {
         list.iter().map(std::string::ToString::to_string).collect()
+    }
+
+    /// [`detect`]'s plugins, with `nextflow` for the binary.
+    fn detect_with(
+        nextflow: &str,
+        root: &Path,
+        target: &str,
+        args: &[String],
+        engine_version: Option<&str>,
+        passes: &[Vec<String>],
+    ) -> Result<Vec<String>, NextflowError> {
+        evaluate_with(nextflow, root, target, args, engine_version, passes)
+            .map(|(plugins, _)| plugins)
     }
 
     #[test]
@@ -811,7 +896,8 @@ mod tests {
              case \"$*\" in\n\
              *'-profile biffix,test'*) echo '{\"plugins\": [\"nf-schema@2.7.2\", \"nf-prov@1.4.0\"]}' ;;\n\
              *'-profile biffix'*) echo '{\"plugins\": [\"nf-schema@2.7.2\"]}' ;;\n\
-             *) exit 8 ;;\n\
+             *'-profile'*) exit 8 ;;\n\
+             *) echo '{}' ;;\n\
              esac\n",
         );
         let passes = sets(&[&["biffix"], &["biffix", "test"]]);
@@ -1123,6 +1209,97 @@ mod tests {
                 Ok(p) => panic!("expected an error, got {p:?}"),
             }
         }
+    }
+
+    #[test]
+    fn the_config_document_s_params_are_read() {
+        let params = |json: &str| ConfigDoc::parse(json).unwrap().params();
+        let got = params("WARN: x\n{\"params\": {\"input\": null, \"n\": 4}, \"plugins\": []}\n");
+        assert_eq!(
+            serde_json::Value::Object(got.unwrap()),
+            serde_json::json!({"input": null, "n": 4})
+        );
+        assert!(params(r#"{"plugins": []}"#).unwrap().is_empty());
+        assert!(params(r#"{"params": [1]}"#).unwrap_err().to_string().contains("not a map"));
+        // A bad `params` does not fail reading the plugins.
+        let doc = ConfigDoc::parse(r#"{"params": [1], "plugins": ["nf-schema@2.7.2"]}"#).unwrap();
+        assert_eq!(doc.plugins().unwrap(), ["nf-schema@2.7.2"]);
+    }
+
+    /// A bad `params` shape never fails plugin detection for a pipeline without profiles (its
+    /// params are not read); with declared profiles it is an error naming the set.
+    #[cfg(unix)]
+    #[test]
+    fn bad_params_fail_only_with_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let nf =
+            fake_script(dir.path(), "echo '{\"params\": [1], \"plugins\": [\"nf-prov@1.4.0\"]}'\n");
+        let got = detect_with(&nf, dir.path(), "main.nf", &[], Some("25.10.4"), &[]).ok().unwrap();
+        assert_eq!(got, ["nf-prov@1.4.0"]);
+        match detect_with(&nf, dir.path(), "main.nf", &[], Some("25.10.4"), &sets(&[&["biffix"]])) {
+            Err(NextflowError::Required(e)) => {
+                let m = e.to_string();
+                assert!(
+                    m.starts_with("with `-profile biffix`: ") && m.contains("not a map"),
+                    "{m}"
+                );
+            }
+            Err(e) => panic!("expected Required, got {:?}", e.into_cli()),
+            Ok(p) => panic!("expected an error, got {p:?}"),
+        }
+    }
+
+    /// Register returns every declared set's params, read from the same runs as the plugins (no
+    /// extra run: the no-profile base is read by `profile_params`).
+    #[cfg(unix)]
+    #[test]
+    fn register_returns_each_set_s_params() {
+        let dir = tempfile::tempdir().unwrap();
+        let nf = fake_script(
+            dir.path(),
+            "echo \"$*\" >> \"$(dirname \"$0\")/calls.log\"\n\
+             case \"$*\" in\n\
+             *'-profile biffix,test'*) echo '{\"params\": {\"input\": \"/x/in.csv\", \"shard_count\": 4}}' ;;\n\
+             *'-profile test'*) echo '{\"params\": {\"input\": \"/t/in.csv\"}}' ;;\n\
+             *) echo '{\"params\": {\"input\": null}}' ;;\n\
+             esac\n",
+        );
+        let passes = sets(&[&["biffix"], &["biffix", "test"]]);
+        let got = check_declared_with(&nf, dir.path(), "main.nf", &[], "25.10.4", &passes).unwrap();
+        assert_eq!(
+            logged_calls(dir.path()),
+            [
+                "-c /dev/null config -output json -profile biffix ./main.nf",
+                "-c /dev/null config -output json -profile biffix,test ./main.nf",
+            ]
+        );
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].0, strings(&["biffix"]));
+        assert_eq!(serde_json::Value::Object(got[1].1.clone())["shard_count"], 4);
+
+        // No defaults: the first set applies no profile (as such a run does), then `test`.
+        std::fs::remove_file(dir.path().join("calls.log")).unwrap();
+        let passes = sets(&[&[], &["test"]]);
+        let got = check_declared_with(&nf, dir.path(), "main.nf", &[], "25.10.4", &passes).unwrap();
+        assert_eq!(
+            logged_calls(dir.path()),
+            [
+                "config -output json ./main.nf",
+                "-c /dev/null config -output json -profile test ./main.nf",
+            ]
+        );
+        assert_eq!(got[0].0, strings(&[]));
+        assert_eq!(got[1].0, strings(&["test"]));
+
+        // No profiles: one pass as before, and no params.
+        std::fs::remove_file(dir.path().join("calls.log")).unwrap();
+        let got = check_declared_with(&nf, dir.path(), "main.nf", &[], "25.10.4", &[]).unwrap();
+        assert!(got.is_empty());
+        assert_eq!(logged_calls(dir.path()), ["config -output json ./main.nf"]);
+    }
+
+    fn plugins_of_config_json(json: &str) -> CliResult<Vec<String>> {
+        ConfigDoc::parse(json)?.plugins()
     }
 
     #[test]

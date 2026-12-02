@@ -271,7 +271,12 @@ For Nextflow it runs `nextflow inspect` (Nextflow must be on your `PATH`) on the
 `biffix workflows register` would record, so it reads the configs a run reads, and also sets
 `plugins:`. With `profiles:` declared, it runs once with the default profiles and once with the
 defaults plus each allowed profile, and both `biffix inspect` and `biffix workflows register` fail
-when `nextflow` is missing or `nextflow config` fails. Other arguments go after `--`; with a
+when `nextflow` is missing or one of those `nextflow config` runs fails. With default profiles
+declared, registration also runs `nextflow config` once with no profile, to learn which params the
+defaults set; `inspect` does so only when a field has a `show_if` or a prefill. That run uses a
+placeholder profile that sets nothing, so Nextflow does not apply the pipeline's implicit
+`standard` profile. Its failure only warns: the default profiles are then recorded as setting no
+params, so the form asks for them. Other arguments go after `--`; with a
 `-profile` there, it also runs once with exactly that `-profile` (no run is added when it equals a
 declared set; without `profiles:` it is the only run). For Snakemake it reads the workflow's files
 for `aws_batch_container_image`, and lists values that are not plain strings for you to declare by

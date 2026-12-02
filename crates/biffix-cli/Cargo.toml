@@ -56,6 +56,8 @@ toml.workspace = true
 # A presigned upload's body as a refcounted buffer, so a retry never copies it (already in the tree
 # via reqwest).
 bytes.workspace = true
+# The empty-profile config the no-profile `nextflow config` pass reads (local/profile_params.rs).
+tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # The binary restores the default SIGPIPE disposition so `biffix … | head` ends quietly.
@@ -63,7 +65,6 @@ libc.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
-tempfile.workspace = true
 proptest.workspace = true
 # The e2e test drives the CLI against the REAL backend router instead of a hand-written fake, so a
 # wrong endpoint/param/shape is caught by the real handlers. Its doubles are the backend's own
