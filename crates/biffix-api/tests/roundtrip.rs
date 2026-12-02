@@ -560,6 +560,8 @@ fn run_list_and_detail_round_trip_minimal() {
                 usd: 1.0,
             }],
         }),
+        profiles: Some(vec!["biffix".into(), "test".into()]),
+        requested_profiles: Some(vec!["test".into()]),
         provenance: Some(biffix_api::RunProvenance {
             git_sha: "abc".into(),
             image_digest: "sha256:derived".into(),
@@ -655,6 +657,8 @@ fn run_detail_flatten_puts_summary_fields_at_top_level() {
         input_tables: None,
         cost: None,
         provenance: None,
+        profiles: None,
+        requested_profiles: None,
         submit_images: None,
         preparing: None,
         dag: RunDag { nodes: vec![], edges: vec![] },

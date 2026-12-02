@@ -47,6 +47,7 @@ fn park_plan(
         images: vec![],
         experiment_id: None,
         single_job: None,
+        profiles: vec![],
     };
     h.store.pending.lock().unwrap().insert(
         run_id.into(),
@@ -204,4 +205,30 @@ async fn a_version_whose_staged_files_are_in_another_project_s_bucket_cannot_run
     let report = biffix_backend::runs::launch::sweep(&h.state).await.unwrap();
     assert_eq!(report.failed, 1, "{report:?}");
     assert!(h.run_failure().unwrap().contains(&staged));
+}
+
+/// A run of a version with profiles, parked before its images were ready, keeps its profiles when
+/// the sweep launches it: sent to the coordinator and recorded on the anchor, as a direct launch
+/// does.
+#[tokio::test]
+async fn a_parked_run_launches_with_its_profiles() {
+    let h = harness();
+    let mut body = register_body(PROJECT_B, "consensus");
+    body["engine"] = json!("nextflow");
+    body["engine_version"] = json!("25.10.4");
+    body["entrypoint"] = json!("main.nf");
+    body["form_schema"]["profiles"] = json!({"default": ["biffix"], "allowed": ["test"]});
+    let (status, v) = h.post("/workflows", body).await;
+    assert!(status.is_success(), "{status} {v}");
+    let version = v["id"].as_str().unwrap().to_string();
+    park(&h, "run-p", &version, vec![]);
+    // As submit parks it: the effective list on the plan.
+    h.store.pending.lock().unwrap().get_mut("run-p").unwrap().plan["profiles"] = json!(["biffix"]);
+    let report = biffix_backend::runs::launch::sweep(&h.state).await.unwrap();
+    assert_eq!(report.launched, 1, "{report:?} {:?}", h.run_failure());
+    let launched = h.cloud.launched.lock().unwrap()[0].clone();
+    assert_eq!(launched.profiles, ["biffix"]);
+    let anchor = h.anchor();
+    assert_eq!(anchor.profiles, Some(vec!["biffix".to_string()]));
+    assert_eq!(anchor.requested_profiles, Some(vec![]));
 }

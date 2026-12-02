@@ -4,12 +4,18 @@
 //! `--write` sets as `biffix.yaml`'s `plugins:` (registration builds them into the runtime).
 //!
 //! Nextflow: runs `nextflow inspect -format json` (the `nextflow` on your PATH; arguments after
-//! `--`, e.g. `-profile` or `-params-file`, go to it) and `nextflow config -output json` (given
-//! only a `-profile` from those arguments) for its `plugins` (see [`crate::local::nf_plugins`]); a
-//! failure there is a warning, and leaves `plugins:` as it is. Snakemake: reads the workflow's
-//! tracked files for `aws_batch_container_image` (nothing is run); values that are not plain
-//! strings are listed for you to declare by hand, and rules that would run on AWS Batch with
-//! Snakemake's default memory are warned about.
+//! `--`, e.g. `-params-file`, go to it) and `nextflow config -output json` (given only the
+//! `-profile`) for its `plugins` (see [`crate::local::nf_plugins`]), on the entrypoint `register`
+//! would record (the checkout's root when it cannot be resolved), once per profile set
+//! `biffix.yaml` `profiles:` declares (the defaults, then the defaults plus each allowed name),
+//! plus one with exactly a `-profile` given after `--`, and takes the union of what they find.
+//! Without `profiles:`, a failing `nextflow config` is a warning, and leaves `plugins:` as it is;
+//! with them, a `nextflow` that is missing or fails under any set is an error naming its
+//! `-profile`.
+//!
+//! Snakemake: reads the workflow's tracked files for `aws_batch_container_image` (nothing is run);
+//! values that are not plain strings are listed for you to declare by hand, and rules that would
+//! run on AWS Batch with Snakemake's default memory are warned about.
 
 use std::path::Path;
 
@@ -18,6 +24,8 @@ use biffix_workflow::images::{new_images, NewImage};
 use biffix_workflow::scan::{ImageScan, ScanKind};
 
 use crate::error::{CliError, CliResult};
+use crate::local::nf_plugins::{self, NextflowError};
+use crate::local::profile_sets;
 use crate::local::source;
 use crate::local::source::SourceMode;
 use crate::render::OutputMode;
@@ -42,8 +50,21 @@ pub(crate) fn inspect(opts: InspectOpts) -> CliResult<()> {
     // from it and the entrypoint checked against it, as `register` does.
     let files = source::shipped_files(root, SourceMode::Git, None)?;
     let (manifest, engine) = crate::local::form::manifest_and_engine(root, None, &files)?;
+    let passes = profile_sets::declared_passes(&manifest);
+    // The entrypoint `register` would record, so both evaluate the configs the run reads. One
+    // `register` would refuse is only a warning here (the root is evaluated, as before).
+    let entrypoint =
+        crate::local::entrypoint::resolve_entrypoint(None, false, &manifest, engine, &files);
+    let nextflow_target = match (engine, &entrypoint) {
+        (Engine::Nextflow, Ok(e)) => nf_plugins::nextflow_target(Some(&e.path)),
+        (Engine::Nextflow, Err(e)) => {
+            teprintln!("[biffix] warning: {e}; evaluating the checkout's root instead");
+            nf_plugins::nextflow_target(None)
+        }
+        (Engine::Snakemake, _) => nf_plugins::nextflow_target(None),
+    };
     let scan = match engine {
-        Engine::Nextflow => nextflow_inspect(root, &opts.nextflow_args)?,
+        Engine::Nextflow => nextflow_inspect(root, &nextflow_target, &opts.nextflow_args, &passes)?,
         Engine::Snakemake => {
             if !opts.nextflow_args.is_empty() {
                 return Err(CliError::InvalidInput(
@@ -58,15 +79,23 @@ pub(crate) fn inspect(opts: InspectOpts) -> CliResult<()> {
     let added = new_images(&manifest.images, manifest.image.as_deref(), &scan.references());
     report(&scan, &added, opts.write);
     // The pipeline's own plugins, as `plugins:` would list them. Not reading them is only a
-    // warning: the images found are still reported and written.
-    let detection = (engine == Engine::Nextflow).then(|| {
-        crate::local::nf_plugins::detect(
-            root,
-            &opts.nextflow_args,
-            manifest.engine_version.as_deref(),
-        )
-        .map_err(|e| e.into_cli().to_string())
-    });
+    // warning (the images found are still reported and written), unless under a declared profile.
+    let detection = match engine {
+        Engine::Nextflow => Some(
+            match nf_plugins::detect(
+                root,
+                &nextflow_target,
+                &opts.nextflow_args,
+                manifest.engine_version.as_deref(),
+                &passes,
+            ) {
+                Ok(p) => Ok(p),
+                Err(NextflowError::Required(e)) => return Err(e),
+                Err(e) => Err(e.into_cli().to_string()),
+            },
+        ),
+        Engine::Snakemake => None,
+    };
     let plugins = plugins_found(detection, &manifest.plugins, opts.write);
     if let Some(e) = &plugins.error {
         teprintln!(
@@ -78,9 +107,9 @@ pub(crate) fn inspect(opts: InspectOpts) -> CliResult<()> {
         report_plugins(p, &manifest.plugins, plugins.changed, opts.write);
     }
     if engine == Engine::Snakemake {
-        // The entrypoint `register` would record, so both check the Snakefile the run uses. One
-        // `register` would refuse is only a warning here: the images found are still reported.
-        match crate::local::entrypoint::resolve_entrypoint(None, false, &manifest, engine, &files) {
+        // The Snakefile the run uses, as `register` checks it. One `register` would refuse is
+        // only a warning here: the images found are still reported.
+        match entrypoint {
             Ok(entrypoint) => {
                 if let Some(note) = &entrypoint.note {
                     teprintln!("[biffix] note: {note}");
@@ -169,7 +198,7 @@ fn plugins_found(
         None => PluginsFound::default(),
         Some(Err(e)) => PluginsFound { error: Some(e), ..PluginsFound::default() },
         Some(Ok(detected)) => {
-            let changed = crate::local::nf_plugins::plugins_changed(&detected, listed);
+            let changed = nf_plugins::plugins_changed(&detected, listed);
             PluginsFound {
                 detected: Some(detected),
                 error: None,
@@ -227,12 +256,39 @@ fn inspection_json(
     })
 }
 
-/// Run `nextflow inspect -format json` on the pipeline at `root`.
-fn nextflow_inspect(root: &Path, args: &[String]) -> CliResult<ImageScan> {
-    let args = [["-format".to_string(), "json".to_string()].as_slice(), args].concat();
-    let output = crate::local::nf_plugins::run_nextflow(root, "inspect", &args)?;
-    biffix_workflow::scan::from_nextflow_inspect(crate::local::nf_plugins::json_document(&output))
-        .map_err(|e| CliError::Unclassified(e.to_string()))
+/// Run `nextflow inspect -format json <target>` (the entrypoint,
+/// [`nf_plugins::nextflow_target`]) in `root`, once per profile set
+/// ([`profile_sets::profile_sets`] of the declared `passes` and the `-profile` among `args`; the
+/// rest of `args` reach every run), and merge what they find: every occurrence, each once.
+fn nextflow_inspect(
+    root: &Path,
+    target: &str,
+    args: &[String],
+    passes: &[Vec<String>],
+) -> CliResult<ImageScan> {
+    let rest = profile_sets::without_profile(args);
+    let mut merged = ImageScan::default();
+    let sets = profile_sets::profile_sets(passes, args)?;
+    for (i, set) in sets.iter().enumerate() {
+        profile_sets::announce(!passes.is_empty(), "inspect", set, i + 1, sets.len());
+        let args = [
+            ["-format".to_string(), "json".to_string()].as_slice(),
+            &profile_sets::profile_flag(set),
+            &rest,
+        ]
+        .concat();
+        let output = nf_plugins::run_nextflow(root, "inspect", &args, target)
+            .map_err(|e| if passes.is_empty() { e } else { profile_sets::under_profile(set, e) })
+            .map_err(NextflowError::into_cli)?;
+        let scan = biffix_workflow::scan::from_nextflow_inspect(nf_plugins::json_document(&output))
+            .map_err(|e| CliError::Unclassified(e.to_string()))?;
+        for entry in scan.entries {
+            if !merged.entries.contains(&entry) {
+                merged.entries.push(entry);
+            }
+        }
+    }
+    Ok(merged)
 }
 
 /// Read a Snakemake workflow's tracked files for its per-rule images.

@@ -1338,6 +1338,16 @@
           ]
         },
         "params": true,
+        "profiles": {
+          "description": "The Nextflow profiles the run applied (`-profile`), in the order passed: the version's\ndefaults, then those the run requested. Optional + additive: `None` for a run of a version\nwithout profiles, and on anchors from before profiles.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "reference_bundle": {
           "description": "The reference bundle chosen at submit and the URIs it filled (a bundle can be edited\nlater, so the run keeps what it used). Optional + additive.",
           "anyOf": [
@@ -1348,6 +1358,16 @@
               "type": "null"
             }
           ]
+        },
+        "requested_profiles": {
+          "description": "The profiles the run itself requested, beyond the version's defaults (`[]` for none), so a\nre-run asks for the same. Optional + additive: `None` exactly when `profiles` is.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
         },
         "resumed_from": {
           "description": "The run this one resumes (`--resume-from`): it shares that run's output prefix, work dir\nand engine session. Optional + additive: `None` for a fresh run.",

@@ -243,6 +243,7 @@ pub async fn register(session: &mut Session, opts: RegisterOpts) -> CliResult<()
             &entrypoint.path,
             &workflow_plugins,
             &engine_version,
+            &crate::local::profile_sets::declared_passes(&manifest),
         )?;
     }
     // Which queue-class each task runs on: checked here, before anything is staged, as the server
@@ -256,6 +257,8 @@ pub async fn register(session: &mut Session, opts: RegisterOpts) -> CliResult<()
     if let Some(scan) = &scan {
         crate::local::queue_warning::warn_queue_assignment(scan, &queues);
     }
+    // Sent on the form, and read back below: a backend that predates them drops them.
+    let sent_profiles = form_schema.profiles.clone();
     let form_schema = serde_json::to_value(&form_schema)
         .map_err(|e| CliError::Unclassified(format!("cannot encode the form: {e}")))?;
     // Checked before anything is staged, as the server would refuse it after.
@@ -325,24 +328,39 @@ pub async fn register(session: &mut Session, opts: RegisterOpts) -> CliResult<()
     // bring versions up to date, reports the same reply as "up to date" instead.
     let view = client.register_workflow(&req).await.map_err(annotate_register)?;
     let id = view.id.as_str().to_string();
-    // A deployment that predates build options or `queues` ignores them; say so rather than build
-    // the wrong image or run every task on the default queue (asked only when there are any).
+    // A deployment that predates build options, `queues` or profiles ignores them; say so rather
+    // than build the wrong image, run every task on the default queue, or run without the
+    // version's `-profile` (asked only when there are any).
     let sends_build_options = super::images::sends_build_options(&req.images);
-    if sends_build_options || req.queues.is_some() {
-        let what = match (sends_build_options, req.queues.is_some()) {
-            (true, true) => "build options and queue assignment",
-            (true, false) => "build options",
-            _ => "queue assignment",
+    let sent: Vec<&str> = [
+        (sends_build_options, "build options"),
+        (req.queues.is_some(), "queue assignment"),
+        (sent_profiles.is_some(), "profiles"),
+    ]
+    .into_iter()
+    .filter_map(|(sent, what)| sent.then_some(what))
+    .collect();
+    if !sent.is_empty() {
+        let Some((last, init)) = sent.split_last() else {
+            unreachable!("`sent` is not empty here");
+        };
+        let what = if init.is_empty() {
+            (*last).to_string()
+        } else {
+            format!("{} and {last}", init.join(", "))
         };
         let detail = client
             .get_workflow(&id)
             .await
-            .map_err(|e| super::images::read_back_failed(&id, what, e))?;
+            .map_err(|e| super::images::read_back_failed(&id, &what, e))?;
         if sends_build_options {
             super::images::check_build_options_kept(&id, &req.images, &detail.images)?;
         }
         if let Some(sent) = &req.queues {
             check_queues_kept(&id, sent, detail.queues.as_ref())?;
+        }
+        if let Some(sent) = &sent_profiles {
+            check_profiles_kept(&id, sent, &detail.form_schema)?;
         }
     }
 
@@ -388,6 +406,32 @@ pub async fn register(session: &mut Session, opts: RegisterOpts) -> CliResult<()
         }
     }
     Ok(())
+}
+
+/// Refuse a registration whose deployment did not record the `profiles` sent as sent (a backend
+/// that predates them drops the field): `shown` is the version `id`'s form as the deployment
+/// records it, whose `profiles` must hold the `default` and `allowed` lists `sent` has. The
+/// version is registered by then, but its runs would not apply its default profiles.
+fn check_profiles_kept(
+    id: &str,
+    sent: &biffix_workflow::profiles::FormProfiles,
+    shown: &serde_json::Value,
+) -> CliResult<()> {
+    use serde::Deserialize as _;
+    // Only an absent (or null) `profiles` means a backend that predates them; one it recorded
+    // but that does not read as profiles is a different record.
+    let differs = "the deployment recorded different `default` or `allowed` lists than were sent";
+    let cause = match shown.get("profiles").filter(|p| !p.is_null()) {
+        None => "the deployment's backend predates profiles; upgrade it and re-register",
+        Some(p) => match biffix_workflow::profiles::FormProfiles::deserialize(p) {
+            Ok(r) if r.default == sent.default && r.allowed == sent.allowed => return Ok(()),
+            _ => differs,
+        },
+    };
+    Err(CliError::Unclassified(format!(
+        "registered {id} without its biffix.yaml `profiles:` as sent: {cause}. Do not run {id}: \
+         its runs would not apply the version's default profiles"
+    )))
 }
 
 /// Refuse a registration whose deployment did not record the queue assignment `sent` as sent (a
@@ -590,6 +634,38 @@ mod tests {
                                       the biffix.yaml `queues:` sent")
                         && m.contains("deploy the backend first")),
                 "{err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn profiles_the_deployment_dropped_are_refused() {
+        let sent = biffix_workflow::profiles::FormProfiles {
+            default: vec!["biffix".into()],
+            allowed: vec!["test".into()],
+            provides: [("test".to_string(), vec!["genome".to_string()])].into(),
+        };
+        let kept = serde_json::json!({
+            "fields": [],
+            "profiles": {"default": ["biffix"], "allowed": ["test"], "provides": {"test": ["genome"]}},
+        });
+        assert!(check_profiles_kept("abc:h:0", &sent, &kept).is_ok());
+        let predates = "the deployment's backend predates profiles; upgrade it and re-register";
+        let differs = "the deployment recorded different `default` or `allowed` lists";
+        for (shown, cause) in [
+            (serde_json::json!({"fields": []}), predates),
+            (serde_json::json!({"profiles": null}), predates),
+            (serde_json::json!({"profiles": "biffix"}), differs),
+            // Recorded, but not as sent: a backend that kept only part of the block.
+            (serde_json::json!({"profiles": {"default": ["biffix"]}}), differs),
+            (serde_json::json!({"profiles": {"default": [], "allowed": ["test"]}}), differs),
+        ] {
+            let err = check_profiles_kept("abc:h:0", &sent, &shown).unwrap_err();
+            assert!(
+                matches!(&err, CliError::Unclassified(m)
+                    if m.starts_with("registered abc:h:0 without its biffix.yaml `profiles:`")
+                        && m.contains(cause)),
+                "{shown}: {err:?}"
             );
         }
     }

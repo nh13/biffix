@@ -662,3 +662,42 @@ async fn a_run_that_lost_no_executions_has_no_interruptions() {
     assert!(v.get("interruptions").is_none(), "{v}");
     assert!(v.get("coordinator_executions").is_none(), "{v}");
 }
+
+/// `r1`, launched with `anchor`'s profiles.
+fn state_with_anchor(anchor: biffix_core::event::RunSubmitted) -> AppState {
+    let store = MemStore::new();
+    store.insert(testing::run_detail("r1", "running"));
+    store.insert_anchor(biffix_core::event::run_submitted(
+        &biffix_core::ids::RunId::new("r1"),
+        biffix_core::time::Timestamp::from_micros(1_000_000),
+        anchor,
+    ));
+    TestState::new().with_store(Arc::new(store)).build()
+}
+
+#[tokio::test]
+async fn run_detail_shows_profiles() {
+    let anchor = biffix_core::event::RunSubmitted {
+        profiles: Some(vec!["biffix".into()]),
+        requested_profiles: Some(vec![]),
+        ..biffix_core::testing::anchor()
+    };
+    let (status, v) = get_json(api::router(state_with_anchor(anchor)), "/runs/r1").await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["profiles"], serde_json::json!(["biffix"]), "{v}");
+    assert_eq!(v["requested_profiles"], serde_json::json!([]), "{v}");
+    // A launched run of a version without profiles used none: both lists are empty, not unknown.
+    let (_, v) =
+        get_json(api::router(state_with_anchor(biffix_core::testing::anchor())), "/runs/r1").await;
+    assert_eq!(v["profiles"], serde_json::json!([]), "{v}");
+    assert_eq!(v["requested_profiles"], serde_json::json!([]), "{v}");
+}
+
+#[tokio::test]
+async fn run_detail_requested_profiles_none_without_anchor() {
+    // No anchor read (a store with none): neither list is known.
+    let (status, v) = get_json(api::router(state_with_one_run()), "/runs/r1").await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(v.get("profiles").is_none(), "{v}");
+    assert!(v.get("requested_profiles").is_none(), "{v}");
+}

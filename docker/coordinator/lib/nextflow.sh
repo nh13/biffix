@@ -223,6 +223,11 @@ run_nextflow() {
     "${SESSION_ARGS[@]}")
   [ -z "${BIFFIX_DRY_RUN:-}" ] || ARGS+=(-preview)
   [ -z "${BIFFIX_TARGET:-}" ] || ARGS+=(-entry "$BIFFIX_TARGET")
+  # The run's profiles (the version's defaults). The -c file above outranks a profile setting the
+  # same key, so a profile cannot override what that file sets; it does override the low-priority
+  # defaults in $NF_DEFAULTS (as the pipeline's own config does), and its withName/withLabel
+  # selectors outrank the -c file's plain process.* settings.
+  [ -z "${BIFFIX_PROFILES:-}" ] || ARGS+=(-profile "$BIFFIX_PROFILES")
   # A single-job run's tasks start their containers through biffix's apptainer wrapper
   # (lib/single_job.sh); the work dir is this host's, so its failed tasks' files are in the logs.
   if is_single_job; then

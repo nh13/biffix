@@ -712,6 +712,14 @@ function launch(request, send) {
     engine_session_id: prior?.engine_session_id,
     resumed_from: prior?.run_id,
     single_job: singleJob ?? undefined,
+    // As the backend's anchor: the version's defaults (no run requests any yet), `[]` for a
+    // version without profiles; unknown until the run launches.
+    ...(preparing
+      ? {}
+      : {
+          profiles: [...(version.form_schema?.profiles?.default ?? [])],
+          requested_profiles: [],
+        }),
     retention: request.retention,
     experiment_id: experiment ?? undefined,
     // Provenance comes from the launch record: none until the run launches (the mock launches

@@ -47,7 +47,8 @@ pub const RECIPE_VERSION: u32 = 2;
 /// 1: `BIFFIX_QUEUE_ASSIGNMENT`, the tasks a version sends to other queue-classes
 /// ([`QUEUE_ASSIGNMENT_CONTRACT`]).
 /// 2: `BIFFIX_EXECUTION=single_job`, a whole run in one Batch job ([`SINGLE_JOB_CONTRACT`]).
-pub const COORDINATOR_CONTRACT: u32 = 2;
+/// 3: `BIFFIX_PROFILES`, the Nextflow profiles a run applies (`-profile`; [`PROFILES_CONTRACT`]).
+pub const COORDINATOR_CONTRACT: u32 = 3;
 
 /// The coordinator contract that applies a version's `queues:` selectors
 /// (`BIFFIX_QUEUE_ASSIGNMENT`): a coordinator from before it ignores them, and every selected task
@@ -58,6 +59,10 @@ pub const QUEUE_ASSIGNMENT_CONTRACT: u32 = 1;
 /// coordinator from before it ignores the mode and runs the tasks as Batch jobs, so a version that
 /// allows single-job runs (`single_job:` in `biffix.yaml`) requires it.
 pub const SINGLE_JOB_CONTRACT: u32 = 2;
+
+/// The coordinator contract that applies a run's Nextflow profiles (`BIFFIX_PROFILES`, passed as
+/// `-profile`): a coordinator from before it ignores them, so a version with `profiles:` requires it.
+pub const PROFILES_CONTRACT: u32 = 3;
 
 /// Tag prefix of a stored runtime layer image in the coordinator repository: the runtime build
 /// (`codebuild/runtime/build.sh`) tags each layer `runtime-<key12>-<arch>`, and a test ties the

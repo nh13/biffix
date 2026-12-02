@@ -96,6 +96,7 @@ fn req(params: serde_json::Value, inputs: Vec<String>) -> SubmitRequest {
             images: vec![],
             experiment_id: None,
             single_job: None,
+            profiles: vec![],
         },
         coordinator_queue: "coordinator".into(),
         project: biffix_backend::aws::batch::LaunchProject {

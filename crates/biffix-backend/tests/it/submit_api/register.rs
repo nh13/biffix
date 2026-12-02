@@ -470,3 +470,87 @@ async fn a_single_job_version_requires_the_coordinator_contract_that_runs_one() 
     assert_eq!(recipes[1].1, biffix_workflow::runtime::SINGLE_JOB_CONTRACT);
     assert_ne!(recipes[1].0, recipes[0].0);
 }
+
+/// `nextflow_register_body()` whose version declares `profiles` (`form_schema.profiles`).
+fn with_profiles(profiles: Value) -> Value {
+    let mut body = nextflow_register_body();
+    body["form_schema"]["profiles"] = profiles;
+    body
+}
+
+/// The backend checks a version's profiles as the CLI does, so a direct API registration cannot
+/// freeze a name `-profile` would misread, nor declare profiles for Snakemake.
+#[tokio::test]
+async fn register_rechecks_form_profiles() {
+    let (state, _, _) = state();
+    let app = api::router(state);
+    let mut snakemake = register_body();
+    snakemake["form_schema"]["profiles"] = json!({"default": ["biffix"]});
+    for (body, want) in [
+        (with_profiles(json!({"default": ["-x"]})), "is not a profile name"),
+        (with_profiles(json!({"default": ["a"], "allowed": ["a"]})), "listed more than once"),
+        (
+            with_profiles(json!({"allowed": ["test"], "provides": {"test": ["nope"]}})),
+            "which is not a form field",
+        ),
+        // A block with no default or allowed name is none only when it provides nothing either.
+        (
+            with_profiles(json!({"provides": {"test": ["genome"]}})),
+            "is not a default or allowed profile",
+        ),
+        (snakemake, "applies only to Nextflow"),
+        // Bounded as the CLI bounds them.
+        (
+            with_profiles(json!({"allowed": (0..33).map(|i| format!("p{i}")).collect::<Vec<_>>()})),
+            "at most 32",
+        ),
+        (with_profiles(json!({"default": ["a".repeat(65)]})), "longer than 64"),
+    ] {
+        let res = app.clone().oneshot(post("/workflows", Some("developers"), &body)).await.unwrap();
+        let status = res.status();
+        let text = text_body(res).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+        assert!(text.contains("invalid form_schema: `profiles"), "{text}");
+        assert!(text.contains(want), "{want}: {text}");
+    }
+}
+
+/// A version with profiles needs a coordinator that applies them ([`PROFILES_CONTRACT`]); one
+/// without (or with an empty block, kept as none) keys as before.
+///
+/// [`PROFILES_CONTRACT`]: biffix_workflow::runtime::PROFILES_CONTRACT
+#[tokio::test]
+async fn register_profiles_bumps_contract() {
+    let (state, _, _) = state();
+    let registry = state.registry.clone();
+    let app = api::router(state);
+    let mut recipes = Vec::new();
+    for (sha, profiles) in [
+        ("aaa", None),
+        ("bbb", Some(json!({"default": ["biffix"]}))),
+        ("ccc", Some(json!({"default": [], "allowed": []}))),
+    ] {
+        let mut body = nextflow_register_body();
+        body["git_sha"] = json!(sha);
+        if let Some(p) = profiles {
+            body["form_schema"]["profiles"] = p;
+        }
+        let res = app.clone().oneshot(post("/workflows", Some("developers"), &body)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED, "{}", text_body(res).await);
+        let rec = registry.get_version(&format!("{sha}:hash:0")).await.unwrap();
+        let recipe: biffix_workflow::runtime::RuntimeRecipe =
+            serde_json::from_value(rec.version.runtime_recipe.clone()).unwrap();
+        recipes.push((
+            rec.version.runtime_key.clone(),
+            recipe.coordinator_contract(),
+            rec.version.form_schema.get("profiles").cloned(),
+        ));
+    }
+    assert_eq!(recipes[0].1, 0);
+    assert_eq!(recipes[1].1, biffix_workflow::runtime::PROFILES_CONTRACT);
+    assert_ne!(recipes[1].0, recipes[0].0);
+    // An empty block is no profiles: not stored, and keyed as none.
+    assert_eq!(recipes[2].1, 0);
+    assert_eq!(recipes[2].0, recipes[0].0);
+    assert!(recipes[2].2.as_ref().is_none_or(Value::is_null), "{:?}", recipes[2].2);
+}

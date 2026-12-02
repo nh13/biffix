@@ -142,6 +142,8 @@ impl From<RunDetailView> for RunDetail {
             work_deleted_at_micros: d.work_deleted_at_micros,
             cost: d.cost,
             provenance: None,
+            profiles: None,
+            requested_profiles: None,
             submit_images: None,
             preparing: None,
             dag,
@@ -320,6 +322,12 @@ pub(crate) async fn run_detail(state: &AppState, d: RunDetailView, with_tasks: b
         }
     };
     detail.provenance = accepted.as_ref().and_then(provenance_of);
+    // The run's profiles, from its anchor alone: a run still preparing its images has none yet. A
+    // launched run that used none has `[]`, so `None` means only that the lists are unknown.
+    if let Some(EventData::RunSubmitted(anchor)) = accepted.as_ref().map(|ev| &ev.data) {
+        detail.profiles = Some(anchor.profiles.clone().unwrap_or_default());
+        detail.requested_profiles = Some(anchor.requested_profiles.clone().unwrap_or_default());
+    }
     detail.submit_images = accepted.as_ref().and_then(submit_images_of);
     // Waiting for its images: where each one is (a nicety too).
     if preparing {

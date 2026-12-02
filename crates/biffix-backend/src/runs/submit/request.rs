@@ -28,9 +28,7 @@ use super::tables::{plan_tables, sheet_file_samples, sheet_uri};
 use crate::auth::actor::AuthedActor;
 use crate::config::projects::{ProjectContext, Projects};
 use crate::error::ServiceError;
-use crate::runs::launch::{
-    launch_plan_version, ImagesReadiness, LaunchError, LaunchInputs, LaunchPlan,
-};
+use crate::runs::launch::{ImagesReadiness, LaunchError, LaunchInputs, LaunchPlan};
 use crate::runs::submit::{check_inputs, input_candidates, malformed_input, SubmitError};
 use crate::store::registry::RegisteredVersion;
 use crate::store::StoreError;
@@ -227,10 +225,17 @@ pub(crate) async fn submit_run(
         };
         (spec != biffix_core::event::SampleSpec::default()).then_some(spec)
     };
+    // The run's Nextflow profiles: the version's defaults (a submit requests no others yet).
+    let profiles = match &form.profiles {
+        None => Vec::new(),
+        Some(p) => biffix_workflow::profiles::effective(p, &[])
+            .map_err(|e| ServiceError::Invalid(format!("profiles: {e}")))?,
+    };
     let input_tables = write_samplesheets(state, filled.tables).await?;
 
-    let plan = LaunchPlan {
-        version: launch_plan_version(single_job.is_some()),
+    let mut plan = LaunchPlan {
+        // Set below, from what the plan holds.
+        version: 0,
         version_id: rec.version.id.clone(),
         actor: actor_id,
         submitter_label,
@@ -256,7 +261,9 @@ pub(crate) async fn submit_run(
         attempted_queues: Vec::new(),
         launch_uncertain_at_micros: None,
         launch_answer_lost_at_micros: None,
+        profiles,
     };
+    plan.version = plan.format_version();
 
     let submitted = if let ImagesReadiness::Waiting(reasons) = submit_readiness {
         park(state, &run_id, &plan, &form, effective_output_prefix, reasons).await?

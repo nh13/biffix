@@ -438,6 +438,11 @@ pub async fn submit(
         submit_images: (!req.plan.images.is_empty()).then(|| req.plan.images.clone()),
         experiment_id: req.plan.experiment_id.clone(),
         single_job: req.plan.single_job.clone(),
+        // Recorded only for a version with profiles (an anchor of any other run is as before):
+        // what the run applied, and what it asked for beyond the defaults (no submit asks for any
+        // yet).
+        profiles: form_schema.profiles.as_ref().map(|_| req.plan.profiles.clone()),
+        requested_profiles: form_schema.profiles.as_ref().map(|_| Vec::new()),
         ..biffix_core::event::RunSubmitted::new(
             req.version.id.as_str(),
             req.version.git_sha.as_str(),
@@ -482,6 +487,7 @@ pub async fn submit(
             variant: req.variant.clone(),
             maps: req.image_map.as_ref().map(|(uris, _)| uris.clone()),
             single_job: req.plan.single_job.as_ref().map(crate::runs::single_job::resources),
+            profiles: req.plan.profiles.clone(),
         })
         .await;
     let job = match launched {
@@ -755,6 +761,7 @@ mod tests {
                 images: vec![],
                 experiment_id: None,
                 single_job: None,
+                profiles: vec![],
             },
             coordinator_queue: "coordinator".into(),
             project: crate::aws::batch::LaunchProject {

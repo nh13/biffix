@@ -2890,8 +2890,20 @@ export interface components {
       params: unknown;
       prefix_kind?: components['schemas']['OutputPrefixKind'] | null;
       preparing?: components['schemas']['RunPreparation'] | null;
+      /**
+       * @description The Nextflow profiles the run applied (`-profile`), in the order passed, from its submit
+       *     record. `None` when the run's submit record could not be read (or the run has not
+       *     launched); `[]` for a run that used none.
+       */
+      profiles?: string[] | null;
       provenance?: components['schemas']['RunProvenance'] | null;
       reference_bundle?: components['schemas']['ReferenceUse'] | null;
+      /**
+       * @description The profiles the run itself requested beyond its version's defaults, so a re-run can ask
+       *     for the same. `None` when the run's submit record could not be read (or the run has not
+       *     launched); `[]` for a run that requested none.
+       */
+      requested_profiles?: string[] | null;
       /**
        * @description Whether a `--resume-from` of this run passes the submit path's resume rules (finished,
        *     intermediate files kept, a Nextflow run's session recorded, a prefix to resume in) — the

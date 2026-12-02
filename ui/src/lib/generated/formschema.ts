@@ -32,6 +32,12 @@ export interface FormSchema {
    */
   fields: FormField[];
   /**
+   * Nextflow: the profiles every run applies and those a run may add (`profiles:` in
+   * `biffix.yaml`; see [`crate::profiles`]), and the params each provides (reserved: empty for
+   * now, filled by the CLI in a later change). Absent ⇒ runs pass no `-profile`.
+   */
+  profiles?: FormProfiles | null;
+  /**
    * A reference-bundle dropdown that fills several params, when the author declared one.
    */
   references?: FormReferences | null;
@@ -300,6 +306,28 @@ export interface SheetColumn {
 export interface ShowIf {
   field: string;
   values: unknown[];
+}
+/**
+ * A version's profiles as its FormSchema records them (`form_schema.profiles`).
+ */
+export interface FormProfiles {
+  /**
+   * Single names a run may add (each default may be requested too).
+   */
+  allowed?: string[];
+  /**
+   * Applied to every run, in this order.
+   */
+  default?: string[];
+  /**
+   * A default or allowed profile → the names of the params it provides (a value the run
+   * without it does not have). Names only: a value may hold the registering machine's paths.
+   * Reserved: empty for now (the CLI fills it in a later change); the backend only
+   * re-validates it.
+   */
+  provides?: {
+    [k: string]: string[];
+  };
 }
 /**
  * A reference-bundle dropdown: picking a bundle fills each `fill` param from

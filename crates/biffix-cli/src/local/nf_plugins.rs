@@ -4,7 +4,8 @@
 //! `plugins:`, `register` checks that list against the pipeline the same way, and pins each by the
 //! sha256 of its registry zip for the runtime build.
 
-use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -17,6 +18,9 @@ use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
 
 use crate::error::{CliError, CliResult};
+use crate::local::profile_sets::{
+    announce, profile_flag, profile_label, profile_sets, under_profile,
+};
 
 /// The Nextflow runtime `engine_version` names, if biffix has one.
 fn nextflow_recipe(engine_version: Option<&str>) -> Option<RuntimeRecipe> {
@@ -36,6 +40,10 @@ pub(crate) enum NextflowError {
     /// It answered, and what the pipeline declares cannot run offline on biffix (an unversioned
     /// plugin, one of biffix's own at another version, an id `plugins:` could not hold).
     Invalid(CliError),
+    /// It is not on the PATH, or failed, under a `-profile` set the workflow declares
+    /// (`biffix.yaml` `profiles:`): the config of every run depends on it, so this is never only a
+    /// warning. The error names the `-profile` value.
+    Required(CliError),
 }
 
 impl NextflowError {
@@ -47,7 +55,7 @@ impl NextflowError {
                  (https://www.nextflow.io/docs/latest/install.html) to inspect a Nextflow pipeline"
                     .into(),
             ),
-            NextflowError::Failed(e) | NextflowError::Invalid(e) => e,
+            NextflowError::Failed(e) | NextflowError::Invalid(e) | NextflowError::Required(e) => e,
         }
     }
 }
@@ -70,17 +78,42 @@ fn nextflow_command(nextflow: &str) -> Command {
     cmd
 }
 
-/// Run `<nextflow> <command> <args> .` in `root`; its stdout.
+/// An empty config file, passed as a global `-c` to a `nextflow config` under a `-profile`:
+/// Nextflow checks that a profile exists only when it read a config file, so without one (a
+/// pipeline with no `nextflow.config`) `nextflow config -profile x` succeeds where the run, which
+/// always has biffix's own `-c`, fails with "Unknown configuration profile". It adds nothing.
+/// Nextflow (and so this check) runs on POSIX hosts only, where `/dev/null` reads as an empty file.
+const EMPTY_CONFIG: &str = "/dev/null";
+
+/// What `nextflow config` and `nextflow inspect` evaluate in a checkout: its entrypoint `path`
+/// (root-relative, as `register` records it and the coordinator runs it), so they read the configs
+/// the run reads (the root's and the entrypoint directory's), or `.` when it cannot be resolved.
+/// A bare file name (`main.nf`) is given a `./`: Nextflow takes the base directory of a target with
+/// no directory part to be `/`, so a config's `${projectDir}` would not resolve to the checkout.
+pub(crate) fn nextflow_target(entrypoint: Option<&str>) -> String {
+    match entrypoint {
+        None => ".".to_string(),
+        Some(path) if path.contains('/') || path == "." => path.to_string(),
+        Some(path) => format!("./{path}"),
+    }
+}
+
+/// Run `<nextflow> [<global>] <command> <args> <target>` in `root`; its stdout. `global` are
+/// options before the command (Nextflow's `-c` is one); `target` is the entrypoint
+/// ([`nextflow_target`]).
 fn try_run_nextflow(
     nextflow: &str,
     root: &Path,
+    global: &[String],
     command: &str,
     args: &[String],
+    target: &str,
 ) -> Result<String, NextflowError> {
     let output = nextflow_command(nextflow)
+        .args(global)
         .arg(command)
         .args(args)
-        .arg(".")
+        .arg(target)
         .current_dir(root)
         .output()
         .map_err(|e| match e.kind() {
@@ -101,31 +134,17 @@ fn try_run_nextflow(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Run `nextflow <command> <args> .` in `root`; its stdout.
-pub(crate) fn run_nextflow(root: &Path, command: &str, args: &[String]) -> CliResult<String> {
-    try_run_nextflow(NEXTFLOW, root, command, args).map_err(NextflowError::into_cli)
+/// Run `nextflow <command> <args> <target>` in `root`; its stdout.
+pub(crate) fn run_nextflow(
+    root: &Path,
+    command: &str,
+    args: &[String],
+    target: &str,
+) -> Result<String, NextflowError> {
+    try_run_nextflow(NEXTFLOW, root, &[], command, args, target)
 }
 
 // ── What the pipeline declares ───────────────────────────────────────────────────────────────────
-
-/// The arguments of the user's `nextflow inspect` that also go to `nextflow config`: only a
-/// `-profile` (`-profile x` or `-profile=x`), so profile-scoped config evaluates as it will for the
-/// run. `nextflow config` (25.10 and 26.x) takes no `-params-file`, `-c` or `--param`, so config
-/// that branches on a param sees its default. The pipeline's plugins at run time are its own
-/// config's: biffix adds none through `-c`.
-fn profile_args(args: &[String]) -> Vec<String> {
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "-profile" {
-            if let Some(p) = it.next() {
-                return vec!["-profile".into(), p.clone()];
-            }
-        } else if let Some(p) = a.strip_prefix("-profile=") {
-            return vec!["-profile".into(), p.to_string()];
-        }
-    }
-    Vec::new()
-}
 
 /// The JSON document a `nextflow` command printed: from the first line that opens an object.
 /// Nextflow 26.04 prints its own lines to stdout ahead of it (`Downloading plugin …`,
@@ -165,26 +184,80 @@ fn plugins_of_config_json(json: &str) -> CliResult<Vec<String>> {
 }
 
 /// The plugins the pipeline at `root` declares, as `biffix.yaml`'s `plugins:` would list them
-/// ([`pipeline_plugins`]), read with `nextflow config -output json` (given the `-profile` among
-/// `args`, [`profile_args`]). `biffix inspect` and `register` both read them this way.
+/// ([`pipeline_plugins`]), read with `nextflow config -output json <target>` (the entrypoint,
+/// [`nextflow_target`]) once per profile set ([`profile_sets`] of the declared `passes` and the
+/// `-profile` among `args`) and merged as a union. Under a `-profile`, an empty config is passed
+/// too ([`EMPTY_CONFIG`]), so an unknown profile is refused as the run refuses it. With `passes`
+/// (declared profiles), a `nextflow` missing or failing is [`NextflowError::Required`], naming the
+/// `-profile`. A plugin two sets declare at different versions is [`NextflowError::Invalid`],
+/// naming both sets: the runtime carries one version of each. biffix's own runtime plugins are
+/// exempt from that comparison (each spec is still checked against the runtime's pin,
+/// [`pipeline_plugins`]). `biffix inspect` and `register` both read them this way.
 pub(crate) fn detect(
     root: &Path,
+    target: &str,
     args: &[String],
     engine_version: Option<&str>,
+    passes: &[Vec<String>],
 ) -> Result<Vec<String>, NextflowError> {
-    detect_with(NEXTFLOW, root, args, engine_version)
+    detect_with(NEXTFLOW, root, target, args, engine_version, passes)
 }
 
 fn detect_with(
     nextflow: &str,
     root: &Path,
+    target: &str,
     args: &[String],
     engine_version: Option<&str>,
+    passes: &[Vec<String>],
 ) -> Result<Vec<String>, NextflowError> {
-    let config_args =
-        [["-output".to_string(), "json".to_string()].as_slice(), &profile_args(args)].concat();
-    let json = try_run_nextflow(nextflow, root, "config", &config_args)?;
-    let declared = plugins_of_config_json(&json).map_err(NextflowError::Failed)?;
+    // Every spec any set declares, biffix's own included: `pipeline_plugins` checks each.
+    let mut declared = BTreeSet::new();
+    // Each plugin id → the first spec declaring it and the set it was declared under.
+    let mut first: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    let sets = profile_sets(passes, args).map_err(NextflowError::Invalid)?;
+    for (i, set) in sets.iter().enumerate() {
+        announce(!passes.is_empty(), "config", set, i + 1, sets.len());
+        let global = if set.is_empty() {
+            Vec::new()
+        } else {
+            vec!["-c".to_string(), EMPTY_CONFIG.to_string()]
+        };
+        let config_args =
+            [["-output".to_string(), "json".to_string()].as_slice(), &profile_flag(set)].concat();
+        let one = try_run_nextflow(nextflow, root, &global, "config", &config_args, target)
+            .and_then(|json| plugins_of_config_json(&json).map_err(NextflowError::Failed))
+            .map_err(|e| if passes.is_empty() { e } else { under_profile(set, e) })?;
+        for spec in one {
+            let id = split_spec(&spec).0;
+            // biffix's own resolve to the runtime's version, unversioned or pinned to it; any
+            // other version is refused by `pipeline_plugins`, whichever set declares it.
+            if !RUNTIME_NEXTFLOW_PLUGINS.contains(&id) {
+                match first.entry(id.to_string()) {
+                    Entry::Occupied(o) if o.get().0 != spec && o.get().1 != *set => {
+                        let id = o.key();
+                        let (seen, seen_set) = o.get();
+                        return Err(NextflowError::Invalid(CliError::InvalidInput(format!(
+                            "the pipeline declares the Nextflow plugin `{id}` at different \
+                             versions under different profiles: {seen} (with {}) and {spec} \
+                             (with {}); biffix builds one version of each plugin into the \
+                             runtime, so declare the same version under every profile",
+                            profile_label(seen_set),
+                            profile_label(set)
+                        ))));
+                    }
+                    // The same spec, or a second one in the same set (refused below, as a
+                    // plugin declared more than once).
+                    Entry::Occupied(_) => {}
+                    Entry::Vacant(v) => {
+                        v.insert((spec.clone(), set.clone()));
+                    }
+                }
+            }
+            declared.insert(spec);
+        }
+    }
+    let declared: Vec<String> = declared.into_iter().collect();
     pipeline_plugins(&declared, engine_version).map_err(NextflowError::Invalid)
 }
 
@@ -296,19 +369,23 @@ fn config_text_plugins(text: &str) -> Vec<String> {
 }
 
 /// Check `biffix.yaml`'s `plugins:` (`listed`, checked) against what the pipeline at `root`
-/// declares, read as `biffix inspect` reads it (no profile): every plugin it declares must be
-/// listed at that version, else every run fails offline, so that is an error, as is a declared
-/// plugin that cannot run offline at all ([`pipeline_plugins`]). Without `nextflow`
-/// on the PATH, `nextflow.config` next to the entrypoint is read as text instead, and what it names
+/// declares for its `entrypoint` (as `register` records it), read as `biffix inspect` reads it
+/// (under each declared profile set in `passes`, or none without; with `passes`, a `nextflow`
+/// missing or failing is an error naming the `-profile`, [`detect`]): every plugin it declares
+/// must be listed at that version, else every run fails offline, so that is an error, as is a
+/// declared plugin that cannot run offline at all ([`pipeline_plugins`]). Without `nextflow` on
+/// the PATH, `nextflow.config` next to the entrypoint is read as text instead, and what it names
 /// beyond biffix's own plugins and `listed` is only a warning (the text read misses
-/// `includeConfig`). A `nextflow config` that fails is also only a warning.
+/// `includeConfig`). A `nextflow config` that fails is also only a warning. Both are warnings
+/// only when no profiles are declared (`passes` empty); with them, either is an error.
 pub(crate) fn check_declared(
     root: &Path,
     entrypoint: &str,
     listed: &[(String, String)],
     engine_version: &str,
+    passes: &[Vec<String>],
 ) -> CliResult<()> {
-    check_declared_with(NEXTFLOW, root, entrypoint, listed, engine_version)
+    check_declared_with(NEXTFLOW, root, entrypoint, listed, engine_version, passes)
 }
 
 fn check_declared_with(
@@ -317,9 +394,11 @@ fn check_declared_with(
     entrypoint: &str,
     listed: &[(String, String)],
     engine_version: &str,
+    passes: &[Vec<String>],
 ) -> CliResult<()> {
     let lists = || listed.iter().map(|(id, v)| format!("{id}@{v}")).collect::<Vec<_>>().join(", ");
-    match detect_with(nextflow, root, &[], Some(engine_version)) {
+    let target = nextflow_target(Some(entrypoint));
+    match detect_with(nextflow, root, &target, &[], Some(engine_version), passes) {
         Ok(detected) => {
             let missing = undeclared(&detected, listed);
             if missing.is_empty() {
@@ -334,7 +413,7 @@ fn check_declared_with(
             )))
         }
         // What it declares cannot run offline whatever `plugins:` lists.
-        Err(NextflowError::Invalid(e)) => Err(e),
+        Err(NextflowError::Invalid(e) | NextflowError::Required(e)) => Err(e),
         Err(NextflowError::Failed(e)) => {
             teprintln!(
                 "[biffix] warning: could not read the pipeline's Nextflow plugins to check \
@@ -641,7 +720,14 @@ mod tests {
         .unwrap();
         let missing = dir.path().join("no-such-nextflow");
         let check = |entrypoint: &str| {
-            check_declared_with(missing.to_str().unwrap(), dir.path(), entrypoint, &[], "25.10.4")
+            check_declared_with(
+                missing.to_str().unwrap(),
+                dir.path(),
+                entrypoint,
+                &[],
+                "25.10.4",
+                &[],
+            )
         };
         assert!(check("sub/main.nf").is_ok());
         // A missing config is nothing to check.
@@ -655,7 +741,7 @@ mod tests {
         let exe = dir.join("nextflow");
         let body = match json {
             Some(json) => {
-                format!("#!/bin/sh\n[ \"$1\" = config ] || exit 9\ncat <<'EOF'\n{json}\nEOF\n")
+                format!("#!/bin/sh\ncase \" $* \" in *' config '*) ;; *) exit 9 ;; esac\ncat <<'EOF'\n{json}\nEOF\n")
             }
             None => "#!/bin/sh\necho 'ERROR ~ cannot parse config' >&2\nexit 1\n".into(),
         };
@@ -673,7 +759,7 @@ mod tests {
             Some(r#"{"plugins": ["nf-schema@2.8.0", "nf-amazon", "nf-biffix@0.8.1"]}"#),
         );
         let check = |l: &[(&str, &str)]| {
-            check_declared_with(&nf, dir.path(), "main.nf", &listed(l), "25.10.4")
+            check_declared_with(&nf, dir.path(), "main.nf", &listed(l), "25.10.4", &[])
         };
         // Matches (biffix's own are not listed); a superset is fine too.
         assert!(check(&[("nf-schema", "2.8.0")]).is_ok());
@@ -691,14 +777,120 @@ mod tests {
         // A declared plugin that cannot run offline (unversioned) is refused, whatever is listed.
         let bad = tempfile::tempdir().unwrap();
         let nf = fake_nextflow(bad.path(), Some(r#"{"plugins": ["nf-prov"]}"#));
-        match check_declared_with(&nf, dir.path(), "main.nf", &[], "25.10.4").unwrap_err() {
+        match check_declared_with(&nf, dir.path(), "main.nf", &[], "25.10.4", &[]).unwrap_err() {
             CliError::InvalidInput(m) => assert!(m.contains("without a version"), "{m}"),
             other => panic!("expected InvalidInput, got {other:?}"),
         }
         // A `nextflow config` that fails only warns.
         let failing = tempfile::tempdir().unwrap();
         let nf = fake_nextflow(failing.path(), None);
-        assert!(check_declared_with(&nf, dir.path(), "main.nf", &[], "25.10.4").is_ok());
+        assert!(check_declared_with(&nf, dir.path(), "main.nf", &[], "25.10.4", &[]).is_ok());
+    }
+
+    /// A stand-in `nextflow` running `body` (a shell script's lines after the `#!`).
+    #[cfg(unix)]
+    fn fake_script(dir: &Path, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let exe = dir.join("nextflow");
+        std::fs::write(&exe, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe.to_str().unwrap().to_string()
+    }
+
+    fn sets(list: &[&[&str]]) -> Vec<Vec<String>> {
+        list.iter().map(|s| strings(s)).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plugins_union_over_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let nf = fake_script(
+            dir.path(),
+            "case \" $* \" in *' config '*) ;; *) exit 9 ;; esac\n\
+             case \"$*\" in\n\
+             *'-profile biffix,test'*) echo '{\"plugins\": [\"nf-schema@2.7.2\", \"nf-prov@1.4.0\"]}' ;;\n\
+             *'-profile biffix'*) echo '{\"plugins\": [\"nf-schema@2.7.2\"]}' ;;\n\
+             *) exit 8 ;;\n\
+             esac\n",
+        );
+        let passes = sets(&[&["biffix"], &["biffix", "test"]]);
+        let got =
+            detect_with(&nf, dir.path(), "main.nf", &[], Some("25.10.4"), &passes).ok().unwrap();
+        assert_eq!(got, ["nf-prov@1.4.0", "nf-schema@2.7.2"]);
+        // Register checks the union: a plugin only one profile adds must be listed too.
+        let m = match check_declared_with(
+            &nf,
+            dir.path(),
+            "main.nf",
+            &listed(&[("nf-schema", "2.7.2")]),
+            "25.10.4",
+            &passes,
+        )
+        .unwrap_err()
+        {
+            CliError::InvalidInput(m) => m,
+            other => panic!("expected InvalidInput, got {other:?}"),
+        };
+        assert!(m.contains("does not list at that version: nf-prov@1.4.0"), "{m}");
+        check_declared_with(
+            &nf,
+            dir.path(),
+            "main.nf",
+            &listed(&[("nf-schema", "2.7.2"), ("nf-prov", "1.4.0")]),
+            "25.10.4",
+            &passes,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pass_failure_names_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let nf = fake_script(
+            dir.path(),
+            "case \"$*\" in *biffix,typo*) echo 'ERROR ~ Unknown configuration profile' >&2; \
+             exit 1 ;; esac\necho '{}'\n",
+        );
+        let passes = sets(&[&["biffix"], &["biffix", "typo"]]);
+        match detect_with(&nf, dir.path(), "main.nf", &[], Some("25.10.4"), &passes) {
+            Err(NextflowError::Required(CliError::InvalidInput(m))) => {
+                assert!(
+                    m.starts_with("with `-profile biffix,typo`: ")
+                        && m.contains("Unknown configuration"),
+                    "{m}"
+                );
+            }
+            Err(e) => panic!("expected Required, got {:?}", e.into_cli()),
+            Ok(p) => panic!("expected an error, got {p:?}"),
+        }
+        // Register refuses it, where without profiles a failing `nextflow config` only warns.
+        let err =
+            check_declared_with(&nf, dir.path(), "main.nf", &[], "25.10.4", &passes).unwrap_err();
+        assert!(err.to_string().starts_with("with `-profile biffix,typo`: "), "{err}");
+        // Without profiles nothing names `biffix,typo`, so the same fake succeeds.
+        check_declared_with(&nf, dir.path(), "main.nf", &[], "25.10.4", &[]).unwrap();
+    }
+
+    #[test]
+    fn missing_nextflow_is_error_with_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("nextflow.config"), "plugins { id 'nf-schema@2.7.2' }\n")
+            .unwrap();
+        let missing = dir.path().join("no-such-nextflow");
+        let missing = missing.to_str().unwrap();
+        let passes = sets(&[&["biffix"], &["biffix", "test"]]);
+        let err = check_declared_with(missing, dir.path(), "main.nf", &[], "25.10.4", &passes)
+            .unwrap_err();
+        let m = err.to_string();
+        // The first set, named whole: `biffix` alone, not a prefix of `biffix,test`.
+        assert!(
+            m.contains("not on your PATH") && m.contains("(this one: with `-profile biffix`)"),
+            "{m}"
+        );
+        // Still only a warning without profiles (the config text is read instead).
+        check_declared_with(missing, dir.path(), "main.nf", &[], "25.10.4", &[]).unwrap();
     }
 
     /// Nextflow 26 in agent mode surrounds a command's stdout with its own status lines; biffix
@@ -718,11 +910,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let nf =
             fake_nextflow(dir.path(), Some(r#"{"plugins": ["nf-schema@2.7.2", "nf-prov@1.4.0"]}"#));
-        let got = detect_with(&nf, dir.path(), &[], Some("25.10.4")).ok().unwrap();
+        let got = detect_with(&nf, dir.path(), "main.nf", &[], Some("25.10.4"), &[]).ok().unwrap();
         assert_eq!(got, ["nf-prov@1.4.0", "nf-schema@2.7.2"]);
         let missing = dir.path().join("none");
         assert!(matches!(
-            detect_with(missing.to_str().unwrap(), dir.path(), &[], None),
+            detect_with(missing.to_str().unwrap(), dir.path(), "main.nf", &[], None, &[]),
             Err(NextflowError::NotInstalled)
         ));
     }
@@ -735,15 +927,202 @@ mod tests {
         assert_eq!(json_document("no json"), "no json");
     }
 
+    #[cfg(unix)]
     #[test]
-    fn the_profile_alone_reaches_nextflow_config() {
-        let args = |a: &[&str]| strings(a);
-        assert_eq!(
-            profile_args(&args(&["-params-file", "p.json", "-profile", "test,docker"])),
-            args(&["-profile", "test,docker"])
+    fn conflicting_plugin_versions_name_their_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let nf = fake_script(
+            dir.path(),
+            "case \"$*\" in\n\
+             *'-profile biffix,test'*) echo '{\"plugins\": [\"nf-schema@2.8.0\"]}' ;;\n\
+             *) echo '{\"plugins\": [\"nf-schema@2.7.2\"]}' ;;\n\
+             esac\n",
         );
-        assert_eq!(profile_args(&args(&["-profile=test"])), args(&["-profile", "test"]));
-        assert!(profile_args(&args(&["-params-file", "p.json"])).is_empty());
+        let passes = sets(&[&["biffix"], &["biffix", "test"]]);
+        match detect_with(&nf, dir.path(), "main.nf", &[], Some("25.10.4"), &passes) {
+            Err(NextflowError::Invalid(CliError::InvalidInput(m))) => assert!(
+                m.contains(
+                    "nf-schema@2.7.2 (with `-profile biffix`) and nf-schema@2.8.0 (with \
+                     `-profile biffix,test`)"
+                ),
+                "{m}"
+            ),
+            Err(e) => panic!("expected Invalid, got {:?}", e.into_cli()),
+            Ok(p) => panic!("expected an error, got {p:?}"),
+        }
+    }
+
+    /// A bare file name is given a `./`: Nextflow takes the base directory of a target with no
+    /// directory part to be `/`, so its config's `${projectDir}` (an `includeConfig` of one) would
+    /// not resolve; so is a bare directory. A path with a directory and the `.` fallback are
+    /// unchanged.
+    #[test]
+    fn the_target_resolves_from_the_checkout() {
+        assert_eq!(nextflow_target(Some("main.nf")), "./main.nf");
+        assert_eq!(nextflow_target(Some("./main.nf")), "./main.nf");
+        assert_eq!(nextflow_target(Some("sub/main.nf")), "sub/main.nf");
+        assert_eq!(nextflow_target(Some("sub")), "./sub");
+        assert_eq!(nextflow_target(Some(".")), ".");
+        assert_eq!(nextflow_target(None), ".");
+    }
+
+    /// A stand-in `nextflow` that logs each call's arguments to `calls.log` beside it and prints
+    /// `{}` (no plugins); the log's lines.
+    #[cfg(unix)]
+    fn logged_calls(dir: &Path) -> Vec<String> {
+        std::fs::read_to_string(dir.join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// `nextflow config` evaluates the entrypoint (so the run's configs, root and entrypoint
+    /// directory, are read), and under a `-profile` also an empty global `-c`, so a profile no
+    /// config defines is refused as the run refuses it. Without a profile the call is as before,
+    /// less the target.
+    #[cfg(unix)]
+    #[test]
+    fn config_reads_the_entrypoint_and_refuses_an_unknown_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let nf =
+            fake_script(dir.path(), "echo \"$*\" >> \"$(dirname \"$0\")/calls.log\"\necho '{}'\n");
+        let passes = sets(&[&["biffix"], &["biffix", "test"]]);
+        detect_with(&nf, dir.path(), "sub/main.nf", &[], Some("25.10.4"), &passes).ok().unwrap();
+        assert_eq!(
+            logged_calls(dir.path()),
+            [
+                "-c /dev/null config -output json -profile biffix sub/main.nf",
+                "-c /dev/null config -output json -profile biffix,test sub/main.nf",
+            ]
+        );
+        std::fs::remove_file(dir.path().join("calls.log")).unwrap();
+        detect_with(&nf, dir.path(), ".", &[], Some("25.10.4"), &[]).ok().unwrap();
+        assert_eq!(logged_calls(dir.path()), ["config -output json ."]);
+        // A `-profile` after `--` alone gets the `-c` too.
+        std::fs::remove_file(dir.path().join("calls.log")).unwrap();
+        let args = strings(&["-profile", "docker"]);
+        detect_with(&nf, dir.path(), "main.nf", &args, Some("25.10.4"), &[]).ok().unwrap();
+        assert_eq!(
+            logged_calls(dir.path()),
+            ["-c /dev/null config -output json -profile docker main.nf"]
+        );
+    }
+
+    /// Register checks the plugins of the entrypoint it records.
+    #[cfg(unix)]
+    #[test]
+    fn register_checks_the_entrypoint_s_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let nf = fake_script(
+            dir.path(),
+            "echo \"$*\" >> \"$(dirname \"$0\")/calls.log\"\n\
+             case \"$*\" in *' sub/main.nf') echo '{\"plugins\": [\"nf-prov@1.4.0\"]}' ;; \
+             *) echo '{}' ;; esac\n",
+        );
+        let passes = sets(&[&["x"]]);
+        let err = check_declared_with(&nf, dir.path(), "sub/main.nf", &[], "25.10.4", &passes)
+            .unwrap_err();
+        assert!(err.to_string().contains("does not list at that version: nf-prov@1.4.0"), "{err}");
+        assert_eq!(
+            logged_calls(dir.path()),
+            ["-c /dev/null config -output json -profile x sub/main.nf"]
+        );
+        // A root entrypoint is evaluated as `./main.nf` ([`nextflow_target`]).
+        std::fs::remove_file(dir.path().join("calls.log")).unwrap();
+        check_declared_with(&nf, dir.path(), "main.nf", &[], "25.10.4", &passes).unwrap();
+        assert_eq!(
+            logged_calls(dir.path()),
+            ["-c /dev/null config -output json -profile x ./main.nf"]
+        );
+    }
+
+    /// With a real `nextflow` on the PATH: a root `nextflow.config` that includes a config by
+    /// `${projectDir}` is read through a root entrypoint, which Nextflow resolves from `/` when it
+    /// is given as a bare file name. CI installs no Nextflow, so it skips there (as it does
+    /// wherever `nextflow -version` does not run, or fails); it runs where `nextflow` is installed.
+    #[cfg(unix)]
+    #[test]
+    fn a_real_nextflow_reads_a_project_dir_include_through_a_root_entrypoint() {
+        match nextflow_command(NEXTFLOW).arg("-version").output() {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => {
+                teprintln!("skipped: `nextflow -version` failed ({})", out.status);
+                return;
+            }
+            Err(e) => {
+                teprintln!("skipped: could not run `nextflow -version`: {e}");
+                return;
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("conf")).unwrap();
+        std::fs::write(dir.path().join("conf/base.config"), "params.x = 'from-base'\n").unwrap();
+        std::fs::write(
+            dir.path().join("nextflow.config"),
+            "includeConfig \"${projectDir}/conf/base.config\"\n\
+             profiles {\n  biffix {\n    params.p = 'b'\n  }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("main.nf"), "workflow {}\n").unwrap();
+        let passes = sets(&[&["biffix"]]);
+        check_declared_with(NEXTFLOW, dir.path(), "main.nf", &[], "25.10.4", &passes).unwrap();
+    }
+
+    /// biffix's own plugins resolve to the runtime's version, so one set declaring nf-amazon
+    /// unversioned and another pinned to the runtime's is no conflict; another version is still
+    /// refused by the pin check, whichever set declares it.
+    #[cfg(unix)]
+    #[test]
+    fn runtime_plugins_are_not_a_profile_conflict() {
+        let fake = |dir: &Path, second: &str| {
+            fake_script(
+                dir,
+                &format!(
+                    "case \"$*\" in\n\
+                     *'-profile biffix,test'*) echo '{{\"plugins\": [\"{second}\", \"nf-schema@2.7.2\"]}}' ;;\n\
+                     *) echo '{{\"plugins\": [\"nf-amazon\", \"nf-schema@2.7.2\"]}}' ;;\n\
+                     esac\n"
+                ),
+            )
+        };
+        let passes = sets(&[&["biffix"], &["biffix", "test"]]);
+        let dir = tempfile::tempdir().unwrap();
+        let nf = fake(dir.path(), "nf-amazon@3.4.4");
+        let got = detect_with(&nf, dir.path(), "main.nf", &[], Some("25.10.4"), &passes);
+        assert_eq!(got.ok().unwrap(), ["nf-schema@2.7.2"]);
+        let dir = tempfile::tempdir().unwrap();
+        let nf = fake(dir.path(), "nf-amazon@9.9.9");
+        match detect_with(&nf, dir.path(), "main.nf", &[], Some("25.10.4"), &passes) {
+            Err(NextflowError::Invalid(CliError::InvalidInput(m))) => assert!(
+                m.contains("declares nf-amazon@9.9.9") && m.contains("carries nf-amazon@3.4.4"),
+                "{m}"
+            ),
+            Err(e) => panic!("expected Invalid, got {:?}", e.into_cli()),
+            Ok(p) => panic!("expected an error, got {p:?}"),
+        }
+    }
+
+    /// One set declaring a plugin twice is the duplicate `pipeline_plugins` refuses, not a
+    /// conflict "under different profiles".
+    #[cfg(unix)]
+    #[test]
+    fn a_duplicate_within_one_set_is_not_a_profile_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let nf = fake_script(
+            dir.path(),
+            "echo '{\"plugins\": [\"nf-schema@2.7.2\", \"nf-schema@2.8.0\"]}'\n",
+        );
+        for passes in [sets(&[&["biffix"]]), vec![]] {
+            match detect_with(&nf, dir.path(), "main.nf", &[], Some("25.10.4"), &passes) {
+                Err(NextflowError::Invalid(CliError::InvalidInput(m))) => {
+                    assert!(m.contains("more than once"), "{m}");
+                    assert!(!m.contains("under different profiles"), "{m}");
+                }
+                Err(e) => panic!("expected Invalid, got {:?}", e.into_cli()),
+                Ok(p) => panic!("expected an error, got {p:?}"),
+            }
+        }
     }
 
     #[test]

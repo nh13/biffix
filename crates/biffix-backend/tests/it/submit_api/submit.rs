@@ -410,3 +410,34 @@ async fn a_nextflow_outdir_the_form_hides_is_never_filled_back_in() {
     assert!(anchor.params.get("outdir").is_none(), "{:?}", anchor.params);
     assert_eq!(anchor.dropped_inactive, Some(vec!["outdir".to_string()]));
 }
+
+/// A run of a version with profiles applies its defaults (no run requests any yet): recorded on
+/// the anchor and sent to the coordinator. A version without records neither.
+#[tokio::test]
+async fn submit_records_default_profiles() {
+    for profiles in [Some(json!({"default": ["biffix"], "allowed": ["test"]})), None] {
+        let (state, events, cloud) = state();
+        let app = api::router(state);
+        let mut register = nextflow_register_body();
+        if let Some(p) = &profiles {
+            register["form_schema"]["profiles"] = p.clone();
+        }
+        setup(&app, "/workflows", "developers", &register).await;
+        let body = json!({
+            "workflow_version_id": "abc:hash:0",
+            "params": {"reads": "s3://b/in.fastq", "outdir": "s3://b/out/"},
+        });
+        let res = app.oneshot(post("/runs", Some("operators"), &body)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED, "{}", text_body(res).await);
+        let anchor = recorded_anchor(&events);
+        let launched = cloud.launched.lock().unwrap()[0].clone();
+        if profiles.is_some() {
+            assert_eq!(anchor.profiles, Some(vec!["biffix".to_string()]));
+            assert_eq!(anchor.requested_profiles, Some(vec![]));
+            assert_eq!(launched.profiles, vec!["biffix".to_string()]);
+        } else {
+            assert_eq!((anchor.profiles, anchor.requested_profiles), (None, None));
+            assert!(launched.profiles.is_empty());
+        }
+    }
+}

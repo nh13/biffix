@@ -41,6 +41,17 @@
         "$ref": "#/$defs/FormField"
       }
     },
+    "profiles": {
+      "description": "Nextflow: the profiles every run applies and those a run may add (`profiles:` in\n`biffix.yaml`; see [`crate::profiles`]), and the params each provides (reserved: empty for\nnow, filled by the CLI in a later change). Absent ⇒ runs pass no `-profile`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FormProfiles"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "references": {
       "description": "A reference-bundle dropdown that fills several params, when the author declared one.",
       "anyOf": [
@@ -420,6 +431,38 @@
         "is_secret",
         "is_path_input"
       ]
+    },
+    "FormProfiles": {
+      "description": "A version's profiles as its FormSchema records them (`form_schema.profiles`).",
+      "type": "object",
+      "properties": {
+        "allowed": {
+          "description": "Single names a run may add (each default may be requested too).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "default": {
+          "description": "Applied to every run, in this order.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "provides": {
+          "description": "A default or allowed profile → the names of the params it provides (a value the run\nwithout it does not have). Names only: a value may hold the registering machine's paths.\nReserved: empty for now (the CLI fills it in a later change); the backend only\nre-validates it.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
     },
     "FormReferences": {
       "description": "A reference-bundle dropdown: picking a bundle fills each `fill` param from\nthe bundle's key of the same mapping; only bundles with every `required` key are offered.",
