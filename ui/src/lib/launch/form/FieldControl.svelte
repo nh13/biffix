@@ -24,6 +24,8 @@
     showErrors={form.attempted}
     highlight={form.highlightSample}
     memoryKey={form.preview ? null : `${form.detail.name}:${f.name}`}
+    providedBy={form.provided.get(f.name) ?? null}
+    cleared={form.cleared.has(f.name)}
   />
 {:else}
   <FieldInput
@@ -34,5 +36,7 @@
     error={form.errorFor(f.name)}
     hiddenByAuthor={f.hidden}
     showName={form.shownAll}
+    providedBy={form.provided.get(f.name) ?? null}
+    cleared={form.cleared.has(f.name)}
   />
 {/if}

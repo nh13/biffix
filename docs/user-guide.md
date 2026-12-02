@@ -188,11 +188,23 @@ profiles:
 
 Every run of the version gets the `default` profiles. `allowed` lists the other profiles the
 version accepts; registration checks each name and evaluates it (see
-[Container images](#container-images)). A run may add allowed profiles after the defaults with
-`runs submit --engine-profile` (see [From the CLI](#from-the-cli)); the launch form does not offer
-this yet. A Snakemake manifest that declares profiles is refused (an empty `profiles: {}` is
-ignored). A version that declares profiles needs a coordinator image recent
-enough to pass them (coordinator contract 3).
+[Container images](#container-images)). A run may add allowed profiles after the defaults: the
+launch form's **Profiles** card has a checkbox for each allowed profile (the defaults are shown
+checked, and cannot be cleared), and the CLI takes `runs submit --engine-profile a,b` (see
+[From the CLI](#from-the-cli)). The chosen profiles are passed to Nextflow in the order you chose
+them (on the form, the order you checked them), and a name given twice counts once. On 26.x that
+order decides between two profiles that set the same thing (see below).
+
+A resume or re-run from the form chooses again the non-default profiles the earlier run requested,
+in the same order (the defaults apply anyway). A profile the earlier run used that this version no
+longer offers is dropped, and the form says so; when the earlier run's profiles can't be read, it
+chooses none and says so. In either case **Try again** on the Lab analysis page opens the form
+rather than launching, so you can choose. A CLI resume refuses when the earlier run's profiles
+can't be read: pass `--engine-profile` (empty for none).
+
+A Snakemake manifest that declares profiles is refused (an empty `profiles: {}` is ignored). A
+version that declares profiles needs a coordinator image recent enough to pass them (coordinator
+contract 3).
 
 How profiles combine with the rest of a run's configuration:
 
@@ -212,7 +224,51 @@ How profiles combine with the rest of a run's configuration:
   25.10) applies the selected profiles in the order `nextflow.config` defines them, whatever the
   `-profile` order; the v2 parser (the default on 26.x) applies them in `-profile` order. Define
   the default profiles (for example `biffix`) first in `nextflow.config` so they apply first on
-  both.
+  both. When two chosen profiles set the same param, the form names both and does not say which
+  value wins.
+
+What the launch form knows about profiles:
+
+- **It knows which params a profile sets, not their values.** Registration records, for each
+  default and allowed profile, the names of the form's params it sets (`provides`), never the
+  values (they may hold the registering machine's paths). A field a chosen profile sets says
+  *set by profile `a`*; left unset, it is not sent, so the profile's value applies, and a required
+  one need not be filled in, so it shows no required mark. The results folder (`outdir`) is the
+  exception: biffix always fills it, so its field never says *set by profile*. A value you set is
+  sent and outranks the profile; the field then says *overrides profile `a`*, with **Use the
+  profile's value** to clear it again. In the form, a field cleared to blank gives way to the
+  profile. In a `--params` or params file a blank string does not: it counts as given, so a
+  required field set to `""` is refused. With several default profiles, the form names them once
+  as a group (*set by the default profiles `a`, `b`*), since registration records what they set
+  together.
+- **`show_if` reads a param's declared default, not a profile's value.** A field whose `show_if`
+  depends on a param a profile sets is shown or hidden from that param's default (or the value
+  you type), since biffix does not know the profile's value. `register` and `inspect` warn of
+  each such field.
+- **A profile may set fields, replacing the defaults the form shows.** The defaults the form shows
+  are the ones the pipeline declares. A field a chosen profile sets says so above its control and
+  shows no default while you leave it unset: the run gets the profile's value, which biffix does
+  not know.
+- **A form default for a mode param belongs in a profile.** Registration refuses a
+  `form.params.<name>.default` (a prefill) for a param a profile sets, since the form would send
+  the prefill over the profile's value. Set the value in a default profile (for example `biffix`)
+  instead; when a default profile already sets it, just drop the prefill.
+- **Profiles that interact.** `provides` is evaluated for the defaults and for each allowed
+  profile on its own. When two allowed profiles together set something neither sets alone (for
+  example one reads a param the other sets), `biffix inspect . -- -profile biffix,a,b` checks the
+  images and plugins that set reaches. It does not record the params the pair sets, so such a
+  param still shows as required on the form: give it a value there, or set it in one of the
+  profiles.
+- **A profile counts as setting a param only when it changes it.** An allowed profile's
+  `provides` lists the params whose value differs from what the default profiles give, so a
+  profile that sets a param to the value it already has records nothing (the param keeps that
+  value either way). An allowed profile that sets a param back to null, where the default
+  profiles give it a value, is recorded as clearing it (`clears`). A param any chosen profile
+  clears no longer counts as set by a profile, even when another chosen profile sets it again:
+  biffix does not know which one Nextflow applies last, so the form asks for it (a required one
+  shows its required mark) rather than let the run get it as null. A required param with a
+  default also needs a value while a chosen profile clears it: the run would get null, not the
+  default.
 
 ### Container images
 
@@ -469,8 +525,14 @@ Options:
 - `--experiment <id>` or `--no-experiment`.
 - `--engine-profile <a,b>` (Nextflow) adds profiles the version allows after its default ones
   (see [Nextflow profiles](#nextflow-profiles)); a required parameter one of them sets need not be
-  given. A resume without it requests the profiles the resumed run requested; pass
-  `--engine-profile ''` for none.
+  given. They are passed in the order given, a repeat counted once. A resume without it requests
+  the profiles the resumed run requested, and refuses when those can't be read or this version no
+  longer allows one; pass `--engine-profile ''` for none. Choosing profiles, here or on the launch
+  form, needs a backend with per-run profiles: an older one ignores the choice and launches with
+  only the defaults. The CLI detects that (the answer does not echo the profiles it sent) and
+  exits with an error naming the run, so you can cancel it and upgrade the backend. The launch
+  form and **Try again** check the same way: they stay where they are, the form keeping its draft,
+  and say which run to cancel.
 - `--single-job` runs the whole workflow as one Batch job on one host, for a version that allows
   it; `--instance <type>`, or `--cpus <n> --memory-gib <m>`, and `--single-job-queue-class <name>`
   override the version's default size and queue-class. See [single-job runs](#single-job-runs).

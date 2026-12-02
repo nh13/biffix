@@ -19,6 +19,8 @@ export interface FromRun {
   images: string[];
   /** The run's single-job settings, when it ran as one job on a whole host (`Prefill.singleJob`). */
   singleJob: SingleJobRequest | null;
+  /** Why the chosen profiles may not be the run's (`Prefill.profilesNote`). */
+  profilesNote: string | null;
 }
 
 /** The form as it was before an example replaced it, for *Undo*. */
@@ -29,6 +31,7 @@ export interface FormSnapshot {
   refChoice: RefChoice;
   retention: Retention;
   experiment: string | null;
+  profiles: string[];
   runName: string;
   from: FromRun | null;
   notice: string | null;
@@ -43,6 +46,7 @@ export function fingerprint(s: FormSnapshot): string {
     refChoice: s.refChoice,
     retention: s.retention,
     experiment: s.experiment,
+    profiles: s.profiles,
     runName: s.runName,
   });
 }
@@ -61,11 +65,13 @@ export interface DraftEntry {
   retention: Retention;
   runName: string;
   experiment: string | null;
+  profiles: string[];
 }
 
 /**
  * The draft to restore, or `null` when it holds nothing the user entered (a value, a row, a
- * reference, a name, a retention or an experiment), whether or not the author declared prefills.
+ * reference, a name, a retention, an experiment or a profile), whether or not the author declared
+ * prefills.
  * `runName` is the fresh form's (kept when the draft's is empty), and `experimentParam` the one
  * `?experiment=` names, which wins over the draft's.
  */
@@ -86,6 +92,7 @@ export function draftEntry(
         retention: draft.retention ?? 'default',
         experiment: draft.experiment ?? null,
         defaultExperiment: fresh.experimentParam,
+        profiles: draft.profiles ?? [],
       },
     })
   )
@@ -98,6 +105,7 @@ export function draftEntry(
     retention: draft.retention ?? 'default',
     runName: draft.runName || fresh.runName,
     experiment: fresh.experimentParam ?? draft.experiment ?? null,
+    profiles: draft.profiles ?? [],
   };
 }
 

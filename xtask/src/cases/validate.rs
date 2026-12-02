@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use biffix_workflow::formschema::{FormField, Preset, Rule, ShowIf, WidgetHint};
+use biffix_workflow::profiles::FormProfiles;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct ValidateCase {
@@ -17,13 +18,29 @@ pub(crate) struct ValidateCase {
     params: Value,
     /// Fields `inactive_fields` reports, sorted.
     inactive: Vec<String>,
-    /// `(field, message)` pairs `validate_params` reports, in field order.
+    /// `(field, message)` pairs `validate_params_provided` reports (with `provided`, and what
+    /// `profiles` clear), in field order.
     errors: Vec<(String, String)>,
     /// What the UI's port reports instead, where it deliberately reports less: a `rules` pattern
     /// outside the subset JS and the `regex` crate read alike is left to the server. Always a
     /// subset of `errors` — the port may miss an error, never add one.
     #[serde(skip_serializing_if = "Option::is_none")]
     ui_errors: Option<Vec<(String, String)>>,
+    /// Params the run's profiles set (`validate_params_provided`); left out when none do.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    provided: Vec<String>,
+    /// The version's profiles and the ones the run chooses, from which each side derives the
+    /// params given (Rust's `FormProfiles::provided`, the UI's `providedBy`) instead of
+    /// `provided`; left out when the case gives `provided` directly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profiles: Option<ProfileChoice>,
+}
+
+/// A case's profiles: the version's (`form_schema.profiles`) and the run's chosen names.
+#[derive(Debug, Serialize)]
+pub(crate) struct ProfileChoice {
+    form: FormProfiles,
+    chosen: Vec<String>,
 }
 
 fn f(name: &str, widget: WidgetHint) -> FormField {
@@ -77,6 +94,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("reads", "required")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "null counts as missing",
@@ -85,6 +104,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("reads", "required")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "gate off hides and relaxes required sub-fields",
@@ -93,6 +114,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec!["umi_method".into(), "umi_regex".into()],
             errors: vec![],
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "gate on requires the sub-field, transitively hiding its own sub-field",
@@ -101,6 +124,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec!["umi_regex".into()],
             errors: errs(&[("umi_method", "required")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "string spelling of a boolean opens the gate",
@@ -109,6 +134,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("umi_regex", "required")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "gate uses the default when the param is absent",
@@ -127,6 +154,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec!["depth".into()],
             errors: vec![],
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "number range and integer checks",
@@ -135,6 +164,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("threads", "must be between 1 and 64")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "numeric string is a number",
@@ -143,6 +174,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: vec![],
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "fraction where a whole number is required",
@@ -151,6 +184,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("threads", "must be a whole number")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "whole numbers follow the param's type, not its step hint",
@@ -170,6 +205,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("depth", "must be a whole number")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "a blank string does not satisfy required",
@@ -186,6 +223,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("reads", "required")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "text in a number field",
@@ -194,6 +233,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("threads", "must be a number")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "only a minimum",
@@ -202,6 +243,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("frac", "must be at least 0.5")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "pattern rule",
@@ -216,6 +259,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("adapter", "must be a DNA sequence")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "enum and boolean",
@@ -230,6 +275,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("choice", "not one of a, b"), ("flag", "must be true or false")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "a numeric choice matches by value, however it is spelled",
@@ -247,6 +294,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("five", "not one of 1, 2, 4"), ("listed", "not one of 1, 2, 4")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "a string param with true/false choices is not a boolean",
@@ -264,6 +313,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
                 ("legacy", "must be true or false"),
             ]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "path input must be a string",
@@ -278,6 +329,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
                 ("listed", "must be a string path"),
             ]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "a multiple path input takes a list of paths, each checked",
@@ -309,6 +362,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
                 ("scalar", "must be a string path"),
             ]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "a pattern checks a number or a boolean as its text, never a list",
@@ -324,6 +379,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
                 ("flag", "must match"),
             ]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "a default satisfies required",
@@ -340,6 +397,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("reads", "required")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "a show_if cycle is always shown",
@@ -362,6 +421,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec!["off".into()],
             errors: errs(&[("on", "required")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "a show_if cycle is shown in any field order",
@@ -378,6 +439,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("c", "required")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "only a maximum, and a step other than 1 is not enforced",
@@ -389,6 +452,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("cap", "must be at most 10")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "exclusive bounds and multipleOf",
@@ -410,6 +475,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
                 ("by_four", "must be a multiple of 4"),
             ]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "a number that is not finite is not a number",
@@ -430,6 +497,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
                 ("unbounded", "must be a number"),
             ]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "a preset value validates as the field",
@@ -442,6 +511,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: vec![],
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "number spellings the server reads",
@@ -466,6 +537,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
                 ("separated", "must be a number"),
             ]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "a Unicode category reads alike in both regex dialects",
@@ -474,6 +547,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("not_word", "must match")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "regex-crate-only syntax is left to the server",
@@ -501,6 +576,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
                 ("not_intersected", "must match"),
             ]),
             ui_errors: Some(vec![]),
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "text outside ASCII is left to the server",
@@ -513,6 +590,8 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: errs(&[("not_digits", "must match")]),
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
         },
         ValidateCase {
             name: "a pattern the regex crate refuses is skipped",
@@ -528,8 +607,141 @@ pub(crate) fn cases() -> Vec<ValidateCase> {
             inactive: vec![],
             errors: vec![],
             ui_errors: None,
+            provided: vec![],
+            profiles: None,
+        },
+        ValidateCase {
+            name: "a profile-provided required field left out is given",
+            fields: vec![FormField { required: true, ..f("input", WidgetHint::Text) }],
+            params: json!({}),
+            inactive: vec![],
+            errors: vec![],
+            ui_errors: None,
+            provided: vec!["input".into()],
+            profiles: None,
+        },
+        ValidateCase {
+            name: "a profile-provided required field set to null is given",
+            fields: vec![FormField { required: true, ..f("input", WidgetHint::Text) }],
+            params: json!({"input": null}),
+            inactive: vec![],
+            errors: vec![],
+            ui_errors: None,
+            provided: vec!["input".into()],
+            profiles: None,
+        },
+        ValidateCase {
+            name: "a profile-provided required field set blank is still required",
+            fields: vec![FormField { required: true, ..f("input", WidgetHint::Text) }],
+            params: json!({"input": "  "}),
+            inactive: vec![],
+            errors: errs(&[("input", "required")]),
+            ui_errors: None,
+            provided: vec!["input".into()],
+            profiles: None,
+        },
+        ValidateCase {
+            name: "a required field a default profile provides is given",
+            fields: vec![FormField { required: true, ..f("genome", WidgetHint::Text) }],
+            params: json!({}),
+            inactive: vec![],
+            errors: vec![],
+            ui_errors: None,
+            provided: vec![],
+            profiles: Some(clearing_profiles(&[])),
+        },
+        ValidateCase {
+            name:
+                "a required field a chosen profile clears is required, though a default provides it",
+            fields: vec![FormField { required: true, ..f("genome", WidgetHint::Text) }],
+            params: json!({}),
+            inactive: vec![],
+            errors: errs(&[("genome", "required")]),
+            ui_errors: None,
+            provided: vec![],
+            profiles: Some(clearing_profiles(&["again", "clear"])),
+        },
+        ValidateCase {
+            name: "a profile-provided required field with a default set blank is still required",
+            fields: vec![FormField {
+                required: true,
+                default: Some(json!("GRCh38")),
+                ..f("genome", WidgetHint::Text)
+            }],
+            params: json!({"genome": ""}),
+            inactive: vec![],
+            errors: errs(&[("genome", "required")]),
+            ui_errors: None,
+            provided: vec!["genome".into()],
+            profiles: None,
+        },
+        ValidateCase {
+            name: "a required field with a default a chosen profile clears is required",
+            fields: vec![FormField {
+                required: true,
+                default: Some(json!("GRCh38")),
+                ..f("genome", WidgetHint::Text)
+            }],
+            params: json!({}),
+            inactive: vec![],
+            errors: errs(&[("genome", "required")]),
+            ui_errors: None,
+            provided: vec![],
+            profiles: Some(clearing_profiles(&["clear"])),
+        },
+        ValidateCase {
+            name: "a required field with a default a chosen profile clears is required set blank",
+            fields: vec![FormField {
+                required: true,
+                default: Some(json!("GRCh38")),
+                ..f("genome", WidgetHint::Text)
+            }],
+            params: json!({"genome": " "}),
+            inactive: vec![],
+            errors: errs(&[("genome", "required")]),
+            ui_errors: None,
+            provided: vec![],
+            profiles: Some(clearing_profiles(&["clear"])),
+        },
+        ValidateCase {
+            name: "a required field with a default no chosen profile clears or sets is given its default",
+            fields: vec![FormField {
+                required: true,
+                default: Some(json!("GRCh38")),
+                ..f("genome", WidgetHint::Text)
+            }],
+            params: json!({}),
+            inactive: vec![],
+            errors: vec![],
+            ui_errors: None,
+            provided: vec![],
+            profiles: Some(ProfileChoice {
+                form: FormProfiles {
+                    default: vec!["biffix".into()],
+                    allowed: vec!["clear".into(), "fast".into()],
+                    clears: [("clear".into(), vec!["genome".into()])].into(),
+                    ..FormProfiles::default()
+                },
+                chosen: vec!["fast".into()],
+            }),
         },
     ]
+}
+
+/// A version whose default `biffix` provides `genome`, whose `clear` clears it and whose `again`
+/// sets it again, run with `chosen`.
+fn clearing_profiles(chosen: &[&str]) -> ProfileChoice {
+    let names = |xs: &[&str]| xs.iter().map(ToString::to_string).collect::<Vec<_>>();
+    ProfileChoice {
+        form: FormProfiles {
+            default: names(&["biffix"]),
+            allowed: names(&["clear", "again"]),
+            provides: [("biffix".into(), names(&["genome"])), ("again".into(), names(&["genome"]))]
+                .into(),
+            clears: [("clear".into(), names(&["genome"]))].into(),
+        },
+        chosen: names(chosen),
+    }
 }
 
 /// A text field with one `rules` pattern, whose message is `must match`.
@@ -548,7 +760,9 @@ pub(crate) fn cases_json() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use biffix_workflow::validate::{inactive_fields, validate_params};
+    use std::collections::BTreeSet;
+
+    use biffix_workflow::validate::{inactive_fields, validate_params_provided};
 
     #[test]
     fn every_case_holds_for_the_rust_validator() {
@@ -556,10 +770,20 @@ mod tests {
             let inactive: Vec<String> =
                 inactive_fields(&case.fields, &case.params).into_iter().collect();
             assert_eq!(inactive, case.inactive, "inactive: {}", case.name);
-            let errors: Vec<(String, String)> = validate_params(&case.fields, &case.params)
-                .into_iter()
-                .map(|e| (e.field, e.message))
-                .collect();
+            let (provided, cleared): (BTreeSet<String>, BTreeSet<String>) = match &case.profiles {
+                None => (case.provided.iter().cloned().collect(), BTreeSet::new()),
+                Some(p) => {
+                    assert!(case.provided.is_empty(), "provided and profiles: {}", case.name);
+                    let effective = biffix_workflow::profiles::effective(&p.form, &p.chosen)
+                        .unwrap_or_else(|e| panic!("{}: {e}", case.name));
+                    (p.form.provided(&effective), p.form.cleared(&effective))
+                }
+            };
+            let errors: Vec<(String, String)> =
+                validate_params_provided(&case.fields, &case.params, &provided, &cleared)
+                    .into_iter()
+                    .map(|e| (e.field, e.message))
+                    .collect();
             assert_eq!(errors, case.errors, "errors: {}", case.name);
             // The port may leave an error to the server, never report one the server wouldn't.
             if let Some(ui) = &case.ui_errors {

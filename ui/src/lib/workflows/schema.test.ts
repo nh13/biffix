@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { parse as parseYaml } from 'yaml';
+import formSchemaJson from '../../../../schemas/formschema.schema.json';
+import { providedBy } from '#lib/launch/profiles.js';
+import { validateParams } from '#lib/launch/validate.js';
 import {
+  UNPARSED_PROFILES_KEYS,
+  UNPARSED_SCHEMA_KEYS,
   parseSchema,
   humanizeWidget,
   groupFields,
@@ -32,6 +37,83 @@ describe('parseSchema', () => {
       parseSchema({ fields: [], sections: [{ id: 's', title: 'S' }], run_name: 'x · {date}' }),
     ).toMatchObject({ sections: [{ id: 's', title: 'S' }], run_name: 'x · {date}' });
     expect(parseSchema({ fields: [field({})] }).fields).toHaveLength(1);
+  });
+
+  it('keeps the Nextflow profiles, and none when absent', () => {
+    expect(parseSchema({ fields: [] }).profiles).toBeNull();
+    expect(
+      parseSchema({
+        fields: [],
+        profiles: { default: ['biffix'], allowed: ['test'], provides: { test: ['input'] } },
+      }).profiles,
+    ).toEqual({
+      default: ['biffix'],
+      allowed: ['test'],
+      provides: { test: ['input'] },
+      clears: {},
+    });
+    // An older form's lists may be absent.
+    expect(parseSchema({ fields: [], profiles: { default: ['biffix'] } }).profiles).toEqual({
+      default: ['biffix'],
+      allowed: [],
+      provides: {},
+      clears: {},
+    });
+  });
+
+  it('keeps what each allowed profile clears, its shape checked as provides is', () => {
+    expect(
+      parseSchema({
+        fields: [],
+        profiles: {
+          default: ['biffix'],
+          allowed: ['clear', 'odd'],
+          clears: { clear: ['genome', 3], odd: 'genome' },
+        },
+      }).profiles?.clears,
+    ).toEqual({ clear: ['genome'], odd: [] });
+    expect(parseSchema({ fields: [], profiles: { clears: ['x'] } }).profiles?.clears).toEqual({});
+  });
+
+  it('a parsed form asks for a default-provided param a chosen profile clears', () => {
+    // As the API sends it: through parseSchema, as the launch form and Try again read it.
+    const schema = parseSchema({
+      fields: [field({ name: 'genome', required: true })],
+      profiles: {
+        default: ['biffix'],
+        allowed: ['clear'],
+        provides: { biffix: ['genome'] },
+        clears: { clear: ['genome'] },
+      },
+    });
+    const given = (chosen: string[]) => new Set(providedBy(schema, chosen).keys());
+    expect(given([])).toEqual(new Set(['genome']));
+    expect(validateParams(schema.fields, {}, given([]))).toEqual([]);
+    expect(given(['clear'])).toEqual(new Set());
+    expect(validateParams(schema.fields, {}, given(['clear']))).toEqual([
+      { field: 'genome', message: 'required' },
+    ]);
+  });
+});
+
+describe('parseSchema keys', () => {
+  it('keeps or deliberately leaves out every generated FormSchema key', () => {
+    const declared = Object.keys(formSchemaJson.properties).sort();
+    const kept = Object.keys(parseSchema({}));
+    const accounted = new Set<string>([...kept, ...UNPARSED_SCHEMA_KEYS]);
+    expect(declared.filter((k) => !accounted.has(k))).toEqual([]);
+    // Nothing is both kept and left out, nor named that the schema lacks.
+    expect(UNPARSED_SCHEMA_KEYS.filter((k) => kept.includes(k))).toEqual([]);
+    expect([...accounted].filter((k) => !declared.includes(k))).toEqual([]);
+  });
+
+  it('keeps or deliberately leaves out every generated FormProfiles key', () => {
+    const declared = Object.keys(formSchemaJson.$defs.FormProfiles.properties).sort();
+    const kept = Object.keys(parseSchema({ fields: [], profiles: {} }).profiles ?? {});
+    const accounted = new Set<string>([...kept, ...UNPARSED_PROFILES_KEYS]);
+    expect(declared.filter((k) => !accounted.has(k))).toEqual([]);
+    expect(UNPARSED_PROFILES_KEYS.filter((k) => kept.includes(k))).toEqual([]);
+    expect([...accounted].filter((k) => !declared.includes(k))).toEqual([]);
   });
 });
 

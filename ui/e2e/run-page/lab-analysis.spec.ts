@@ -280,6 +280,66 @@ test.describe('Lab analysis page', () => {
     await expect(page.getByRole('dialog', { name: 'Run this analysis again?' })).toBeVisible();
   });
 
+  test('Try again an older backend runs without its profiles names the run and sends no second', async ({
+    page,
+  }) => {
+    // The analysis asked for a profile its version allows; the backend predates per-run profiles,
+    // so it answers without echoing them.
+    await onApi(page, 'GET', OOM, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        json: { ...(await response.json()), requested_profiles: ['fast'] },
+      });
+    });
+    await onApi(page, 'GET', /\/workflows\/c4d5e6f7a8b9(%3A|:)v1$/, async (route) => {
+      const response = await route.fetch();
+      const version = await response.json();
+      version.form_schema.profiles = { default: [], allowed: ['fast'] };
+      await route.fulfill({ response, json: version });
+    });
+    let posts = 0;
+    await onApi(page, 'POST', '/runs', async (route) => {
+      posts += 1;
+      await route.fulfill({
+        status: 202,
+        headers: CORS,
+        json: { run_id: 'run_01HGWolder', state: 'submitted' },
+      });
+    });
+    await page.goto(OOM);
+    await page
+      .getByRole('region', { name: 'What went wrong' })
+      .getByRole('button', { name: 'Try again' })
+      .click();
+    const dialog = page.getByRole('dialog', { name: 'Resume this analysis?' });
+    await dialog.getByRole('button', { name: 'Resume' }).click();
+    const alert = dialog.getByRole('alert');
+    await expect(alert).toContainText(
+      "Run run_01HGWolder was submitted without the requested profiles fast: the deployment's " +
+        'backend predates per-run profiles. Cancel it and upgrade the backend.',
+    );
+    await expect(alert.getByRole('link', { name: 'Open run run_01HGWolder' })).toHaveAttribute(
+      'href',
+      /\/runs\/run_01HGWolder$/,
+    );
+    // The run exists: the dialog offers no second launch, nor a way to the launch form, nor does
+    // the page's other Try again.
+    await expect(dialog.getByRole('button', { name: 'Resume' })).toHaveCount(0);
+    await expect(dialog.getByRole('link', { name: 'Open the launch form' })).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    const buttons = page.getByRole('button', { name: 'Try again' });
+    await expect(buttons).toHaveCount(2);
+    for (const button of await buttons.all()) {
+      await button.click();
+      const again = page.getByRole('dialog', { name: 'Resume this analysis?' });
+      await expect(again.getByRole('link', { name: 'Open run run_01HGWolder' })).toBeVisible();
+      await expect(again.getByRole('button', { name: 'Resume' })).toHaveCount(0);
+      await again.getByRole('button', { name: 'Close' }).click();
+    }
+    expect(posts).toBe(1);
+  });
+
   for (const resume of [false, true])
     test(`Try again on a single-job analysis ${resume ? 'resumes it one job per task' : 're-runs it as one job'}`, async ({
       page,

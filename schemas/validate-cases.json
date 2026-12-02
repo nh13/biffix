@@ -1743,5 +1743,324 @@
     },
     "inactive": [],
     "errors": []
+  },
+  {
+    "name": "a profile-provided required field left out is given",
+    "fields": [
+      {
+        "name": "input",
+        "widget": "text",
+        "required": true,
+        "is_output": false,
+        "is_secret": false,
+        "is_path_input": false
+      }
+    ],
+    "params": {},
+    "inactive": [],
+    "errors": [],
+    "provided": [
+      "input"
+    ]
+  },
+  {
+    "name": "a profile-provided required field set to null is given",
+    "fields": [
+      {
+        "name": "input",
+        "widget": "text",
+        "required": true,
+        "is_output": false,
+        "is_secret": false,
+        "is_path_input": false
+      }
+    ],
+    "params": {
+      "input": null
+    },
+    "inactive": [],
+    "errors": [],
+    "provided": [
+      "input"
+    ]
+  },
+  {
+    "name": "a profile-provided required field set blank is still required",
+    "fields": [
+      {
+        "name": "input",
+        "widget": "text",
+        "required": true,
+        "is_output": false,
+        "is_secret": false,
+        "is_path_input": false
+      }
+    ],
+    "params": {
+      "input": "  "
+    },
+    "inactive": [],
+    "errors": [
+      [
+        "input",
+        "required"
+      ]
+    ],
+    "provided": [
+      "input"
+    ]
+  },
+  {
+    "name": "a required field a default profile provides is given",
+    "fields": [
+      {
+        "name": "genome",
+        "widget": "text",
+        "required": true,
+        "is_output": false,
+        "is_secret": false,
+        "is_path_input": false
+      }
+    ],
+    "params": {},
+    "inactive": [],
+    "errors": [],
+    "profiles": {
+      "form": {
+        "default": [
+          "biffix"
+        ],
+        "allowed": [
+          "clear",
+          "again"
+        ],
+        "provides": {
+          "again": [
+            "genome"
+          ],
+          "biffix": [
+            "genome"
+          ]
+        },
+        "clears": {
+          "clear": [
+            "genome"
+          ]
+        }
+      },
+      "chosen": []
+    }
+  },
+  {
+    "name": "a required field a chosen profile clears is required, though a default provides it",
+    "fields": [
+      {
+        "name": "genome",
+        "widget": "text",
+        "required": true,
+        "is_output": false,
+        "is_secret": false,
+        "is_path_input": false
+      }
+    ],
+    "params": {},
+    "inactive": [],
+    "errors": [
+      [
+        "genome",
+        "required"
+      ]
+    ],
+    "profiles": {
+      "form": {
+        "default": [
+          "biffix"
+        ],
+        "allowed": [
+          "clear",
+          "again"
+        ],
+        "provides": {
+          "again": [
+            "genome"
+          ],
+          "biffix": [
+            "genome"
+          ]
+        },
+        "clears": {
+          "clear": [
+            "genome"
+          ]
+        }
+      },
+      "chosen": [
+        "again",
+        "clear"
+      ]
+    }
+  },
+  {
+    "name": "a profile-provided required field with a default set blank is still required",
+    "fields": [
+      {
+        "name": "genome",
+        "widget": "text",
+        "required": true,
+        "is_output": false,
+        "is_secret": false,
+        "is_path_input": false,
+        "default": "GRCh38"
+      }
+    ],
+    "params": {
+      "genome": ""
+    },
+    "inactive": [],
+    "errors": [
+      [
+        "genome",
+        "required"
+      ]
+    ],
+    "provided": [
+      "genome"
+    ]
+  },
+  {
+    "name": "a required field with a default a chosen profile clears is required",
+    "fields": [
+      {
+        "name": "genome",
+        "widget": "text",
+        "required": true,
+        "is_output": false,
+        "is_secret": false,
+        "is_path_input": false,
+        "default": "GRCh38"
+      }
+    ],
+    "params": {},
+    "inactive": [],
+    "errors": [
+      [
+        "genome",
+        "required"
+      ]
+    ],
+    "profiles": {
+      "form": {
+        "default": [
+          "biffix"
+        ],
+        "allowed": [
+          "clear",
+          "again"
+        ],
+        "provides": {
+          "again": [
+            "genome"
+          ],
+          "biffix": [
+            "genome"
+          ]
+        },
+        "clears": {
+          "clear": [
+            "genome"
+          ]
+        }
+      },
+      "chosen": [
+        "clear"
+      ]
+    }
+  },
+  {
+    "name": "a required field with a default a chosen profile clears is required set blank",
+    "fields": [
+      {
+        "name": "genome",
+        "widget": "text",
+        "required": true,
+        "is_output": false,
+        "is_secret": false,
+        "is_path_input": false,
+        "default": "GRCh38"
+      }
+    ],
+    "params": {
+      "genome": " "
+    },
+    "inactive": [],
+    "errors": [
+      [
+        "genome",
+        "required"
+      ]
+    ],
+    "profiles": {
+      "form": {
+        "default": [
+          "biffix"
+        ],
+        "allowed": [
+          "clear",
+          "again"
+        ],
+        "provides": {
+          "again": [
+            "genome"
+          ],
+          "biffix": [
+            "genome"
+          ]
+        },
+        "clears": {
+          "clear": [
+            "genome"
+          ]
+        }
+      },
+      "chosen": [
+        "clear"
+      ]
+    }
+  },
+  {
+    "name": "a required field with a default no chosen profile clears or sets is given its default",
+    "fields": [
+      {
+        "name": "genome",
+        "widget": "text",
+        "required": true,
+        "is_output": false,
+        "is_secret": false,
+        "is_path_input": false,
+        "default": "GRCh38"
+      }
+    ],
+    "params": {},
+    "inactive": [],
+    "errors": [],
+    "profiles": {
+      "form": {
+        "default": [
+          "biffix"
+        ],
+        "allowed": [
+          "clear",
+          "fast"
+        ],
+        "clears": {
+          "clear": [
+            "genome"
+          ]
+        }
+      },
+      "chosen": [
+        "fast"
+      ]
+    }
   }
 ]

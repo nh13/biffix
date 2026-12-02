@@ -250,6 +250,30 @@ describe('tryAgainRequest', () => {
     expect(tryAgainRequest(run, version, false, null, null)).not.toBeNull();
   });
 
+  it('asks for the profiles it requested again, and leaves unreadable ones to the form', () => {
+    const profiled = {
+      ...version,
+      form_schema: { ...schema, profiles: { default: ['biffix'], allowed: ['test'] } },
+    };
+    for (const resume of [false, true]) {
+      expect(
+        tryAgainRequest({ ...run, requested_profiles: ['test'] }, profiled, resume)!.profiles,
+      ).toEqual(['test']);
+      expect(
+        tryAgainRequest({ ...run, requested_profiles: [] }, profiled, resume)!.profiles,
+      ).toEqual([]);
+      // Unread, or one the version no longer offers: the form says so.
+      expect(tryAgainRequest({ ...run, requested_profiles: null }, profiled, resume)).toBeNull();
+      expect(
+        tryAgainRequest({ ...run, requested_profiles: ['gone'] }, profiled, resume),
+      ).toBeNull();
+    }
+    // A version without profiles sends none, whatever the run recorded.
+    expect(
+      tryAgainRequest({ ...run, requested_profiles: null }, version, false),
+    ).not.toHaveProperty('profiles');
+  });
+
   it('sends nothing when a secret must be typed again', () => {
     const secret: FormSchema = {
       ...schema,
@@ -280,6 +304,7 @@ function formRequest(
     sheetModes: pathSheetModes(s, Object.keys(p.values)),
     reference: p.reference,
     bundle: chosenBundle(p.reference, offered),
+    profiles: p.profiles,
   });
   expect(parts.errors).toEqual([]);
   expect(parts.sheetProblems).toEqual([]);
@@ -295,6 +320,7 @@ function formRequest(
     retention: p.retention,
     // As the form: a pre-filled experiment its project does not offer open is dropped.
     experiment: p.experiment && openExperiments.includes(p.experiment) ? p.experiment : null,
+    profiles: p.profiles,
   });
 }
 

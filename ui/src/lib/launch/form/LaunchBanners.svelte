@@ -29,6 +29,7 @@
     {#if from.images.length}It runs the {from.images.length === 1 ? 'image' : 'images'} that run was submitted
       with again, at the digest it ran: <code>{from.images.join(', ')}</code>.{/if}
     {#if from.singleJob}{singleJobNote(from.singleJob, from.resume)}{/if}
+    {#if from.profilesNote}{from.profilesNote}{/if}
     {#if from.secrets.length}
       <strong>Secret parameters must be entered again:</strong> {from.secrets.join(', ')}.
     {/if}

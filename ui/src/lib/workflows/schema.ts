@@ -9,6 +9,7 @@ import type {
   FormField as GeneratedFormField,
   FormSchema as GeneratedFormSchema,
   FormExample,
+  FormProfiles,
   FormReferences,
   FormSection,
   Preset,
@@ -28,9 +29,28 @@ export type FormField = Omit<GeneratedFormField, 'default' | 'prefill'> & {
 };
 export type FormSchema = Omit<GeneratedFormSchema, 'fields'> & { fields: FormField[] };
 
-export type { FormExample, FormReferences, FormSection, Preset, ShowIf, WidgetHint };
+export type { FormExample, FormProfiles, FormReferences, FormSection, Preset, ShowIf, WidgetHint };
 
-/** Parse the opaque `form_schema` JSON into a normalized, always-defined FormSchema. */
+/**
+ * The `FormSchema` keys `parseSchema` leaves out, because nothing that reads a parsed form uses
+ * them: the server acts on them, and what the UI shows of them (a version's catalog card, a run's
+ * reports) comes from other API fields. `schema.test.ts` fails on a generated key that is neither
+ * kept nor named here, so a new one is a deliberate choice.
+ */
+export const UNPARSED_SCHEMA_KEYS = [
+  'single_job',
+  'reports',
+  'catalog',
+  'samples',
+  'cache',
+] as const;
+
+/**
+ * Parse the opaque `form_schema` JSON into a normalized, always-defined FormSchema. It keeps what
+ * the launch form and the Parameters view read: the fields and warnings, the title and description,
+ * the sections, examples and run-name template, `curated`, the reference dropdown and the Nextflow
+ * profiles; the rest is [`UNPARSED_SCHEMA_KEYS`].
+ */
 export function parseSchema(raw: unknown): FormSchema {
   const s = (raw ?? {}) as Record<string, unknown>;
   const fields = Array.isArray(s.fields) ? (s.fields as FormField[]) : [];
@@ -50,6 +70,34 @@ export function parseSchema(raw: unknown): FormSchema {
       s.references && typeof s.references === 'object' && !Array.isArray(s.references)
         ? (s.references as FormReferences)
         : null,
+    profiles: profilesOf(s.profiles),
+  };
+}
+
+/**
+ * The `FormProfiles` keys `profilesOf` leaves out (none yet). `schema.test.ts` fails on a generated
+ * key that is neither kept nor named here, so a new one is not dropped by accident.
+ */
+export const UNPARSED_PROFILES_KEYS = [] as const;
+
+/** A frozen form's `profiles`, each list and mapping checked for shape; `null` when absent. */
+function profilesOf(raw: unknown): FormProfiles | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const p = raw as Record<string, unknown>;
+  const names = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((n): n is string => typeof n === 'string') : [];
+  // Profile → param names (`provides`, `clears`).
+  const byProfile = (v: unknown): Record<string, string[]> => {
+    const out: Record<string, string[]> = {};
+    if (v && typeof v === 'object' && !Array.isArray(v))
+      for (const [name, params] of Object.entries(v)) out[name] = names(params);
+    return out;
+  };
+  return {
+    default: names(p.default),
+    allowed: names(p.allowed),
+    provides: byProfile(p.provides),
+    clears: byProfile(p.clears),
   };
 }
 

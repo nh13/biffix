@@ -603,10 +603,10 @@ function checkLaunch(request, version) {
   const runName = (request.run_name ?? '').trim() || null;
   if (runName && [...runName].length > MAX_RUN_NAME_CHARS)
     return bad(`run_name must be at most ${MAX_RUN_NAME_CHARS} characters`);
-  // Requested profiles: trimmed, blanks dropped; none left is none requested.
-  const requestedProfiles = (request.profiles ?? []).map((n) => n.trim()).filter(Boolean);
-  if (requestedProfiles.length && version.engine !== 'nextflow')
-    return bad('profiles: profiles are Nextflow-only');
+  // Requested profiles: trimmed, blanks and repeats dropped; none left is none requested.
+  const requestedProfiles = [
+    ...new Set((request.profiles ?? []).map((n) => n.trim()).filter(Boolean)),
+  ];
   // Trimmed, blank as none, as submit records it.
   const experiment = (request.experiment ?? '').trim() || null;
   if (experiment) {
@@ -618,7 +618,12 @@ function checkLaunch(request, version) {
   const params = request.params ?? {};
   if (typeof params !== 'object' || Array.isArray(params))
     return bad('params must be a JSON object');
-  const profiles = effectiveProfiles(version.form_schema?.profiles, requestedProfiles);
+  // After the checks above, as the server resolves them only once `check_request` passes.
+  const profiles = effectiveProfiles(
+    version.engine,
+    version.form_schema?.profiles,
+    requestedProfiles,
+  );
   if (typeof profiles === 'string') return bad(profiles);
   let singleJob = null;
   if (request.single_job != null) {
@@ -665,10 +670,12 @@ function checkLaunch(request, version) {
 }
 
 /**
- * submit/request.rs `run_profiles`: the version's defaults, then the requested names in order,
- * repeats dropped; a refusal message for a version without profiles or a name it does not allow.
+ * biffix_workflow::profiles::run_profiles: the version's defaults, then the requested names in
+ * order, repeats dropped; a refusal message for names on a Snakemake version, a version without
+ * profiles, or a name it does not allow.
  */
-function effectiveProfiles(declared, requested) {
+function effectiveProfiles(engine, declared, requested) {
+  if (requested.length && engine !== 'nextflow') return 'profiles: profiles are Nextflow-only';
   if (!declared) return requested.length ? 'profiles: this version declares no profiles' : [];
   const allowed = [...new Set([...(declared.default ?? []), ...(declared.allowed ?? [])])];
   const refused = requested.find((n) => !allowed.includes(n));
@@ -692,12 +699,29 @@ function inputTables(project, runId, tables) {
 }
 
 /**
+ * `profiles` as serde reads it into an `Option<Vec<String>>`: absent or null, or a list of strings;
+ * anything else is refused before any check (422), naming what it read.
+ */
+function profilesUnreadable(profiles) {
+  if (profiles == null) return null;
+  if (!Array.isArray(profiles))
+    return `${DESERIALIZE}profiles: invalid type: ${unexpected(profiles)}, expected a sequence`;
+  const at = profiles.findIndex((n) => typeof n !== 'string');
+  if (at < 0) return null;
+  const v = profiles[at];
+  const kind = v === null ? 'null' : unexpected(v);
+  return `${DESERIALIZE}profiles[${at}]: invalid type: ${kind}, expected a string`;
+}
+
+/**
  * `POST /runs`: a new run of the version, recorded like the rest so the UI can open it. Its facts
  * come from the request and the version, never another run's: no progress, tasks or cost yet; the
  * output prefix is the request's, the resumed run's (a resume reuses its work dir and Nextflow
  * session), or the per-run default.
  */
 function launch(request, send) {
+  const unreadable = profilesUnreadable(request.profiles);
+  if (unreadable) return send(422, unreadable);
   const version = versionById(request.workflow_version_id);
   if (!version) return send(404, `unknown workflow version ${request.workflow_version_id}`);
   const singleJobRead = readSingleJob(request.single_job);

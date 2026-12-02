@@ -45,6 +45,7 @@
           error={form.errorFor(outdir.name)}
           placeholder={form.outputPlaceholder}
           showName={form.shownAll}
+          providedBy={form.provided.get(outdir.name) ?? null}
         />
       {:else}
         <p class="hint">This {noun}'s own folder in the project bucket.</p>

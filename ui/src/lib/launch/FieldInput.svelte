@@ -5,11 +5,13 @@
   import { uploads } from '#lib/upload/store.js';
   import { pendingNote } from '#lib/upload/uploads.svelte.js';
   import type { FormField } from '#lib/workflows/schema.js';
-  import { helpOf, isBlank, labelOf, presetMeaning } from './form';
+  import { helpOf, labelOf, presetMeaning } from './form';
+  import { profileNote, shownValue, type ProfileSource } from './profiles';
   import { focusRadio, radioKeyTarget } from '#lib/util/radioGroup.js';
   import { isBooleanChoice, valueKey } from './validate';
   import FilePicker from './FilePicker.svelte';
   import HelpPanel from './HelpPanel.svelte';
+  import ProfileNote from './ProfileNote.svelte';
 
   interface Props {
     field: FormField;
@@ -23,6 +25,10 @@
     placeholder?: string;
     /** Show the raw param name beside the label (for bioinformaticians, under *Show all*). */
     showName?: boolean;
+    /** The run's profiles that set this param (`null`: none do). */
+    providedBy?: ProfileSource | null;
+    /** A chosen profile clears this param: the run gets it null, not its declared default. */
+    cleared?: boolean;
     ontouch?: () => void;
   }
   let {
@@ -33,19 +39,35 @@
     hiddenByAuthor = false,
     placeholder,
     showName = false,
+    providedBy = null,
+    cleared = false,
     ontouch,
   }: Props = $props();
 
   const id = $derived(`field-${field.name}`);
-  const describedBy = $derived(error ? `${id}-error` : undefined);
+  // What the run's profiles do to this field: give it while it is unset, or be overridden.
+  const note = $derived(profileNote(value, providedBy));
+  // The control is described by its profile note (so a screen reader hears it is set by a profile)
+  // and its error.
+  const isUnset = (v: unknown) => v === undefined || v === null || v === '';
+  // A default a chosen profile clears is not the run's: said under the field.
+  const clearsDefault = $derived(cleared && note === null && !isUnset(field.default));
+  const describedBy = $derived(
+    [note || clearsDefault ? `${id}-profile` : null, error ? `${id}-error` : null]
+      .filter(Boolean)
+      .join(' ') || undefined,
+  );
+  // A required field a profile sets is not missing: it shows no required mark while it is.
+  const requiredMark = $derived(field.required && note !== 'set');
   const help = $derived(helpOf(field));
   let helpOpen = $state(false);
 
   const isBool = $derived(isBooleanChoice(field));
-  const isUnset = (v: unknown) => v === undefined || v === null || v === '';
-  // The value the workflow will use: the entered one, else the default (text that is only
-  // whitespace is not sent, so the default applies).
-  const effective = $derived(isBlank(value) ? field.default : value);
+  // What the control shows: the entered value, else the default (none while a profile sets it).
+  const effective = $derived(shownValue(field, value, note, cleared));
+  // Its declared default, unless a chosen profile clears it (the run would not get it).
+  const shownDefault = $derived(cleared ? undefined : field.default);
+  const profileSets = $derived(note === 'set');
 
   const choices = $derived(field.enum_values ?? []);
   // An enum's chips: the author's presets name its values; otherwise the values themselves.
@@ -64,7 +86,8 @@
   const hasPresets = $derived(!field.enum_values && (field.presets?.length ?? 0) > 0);
   let customOpen = $state(false);
   const selectedPreset = $derived(presetOf(effective));
-  const customShown = $derived(hasPresets && (customOpen || !selectedPreset));
+  // A field a profile sets selects no chip until the user picks one (or Custom).
+  const customShown = $derived(hasPresets && (customOpen || (!selectedPreset && !profileSets)));
 
   const isPath = $derived(
     field.widget === 's3_file' ||
@@ -90,14 +113,28 @@
     field.widget === 's3_dir' ? 's3://bucket/folder/' : 's3://bucket/path/file',
   );
   let pickerOpen = $state(false);
-  const defaultText = $derived(isUnset(field.default) ? '' : `Default: ${valueKey(field.default)}`);
+  const defaultText = $derived(
+    profileSets
+      ? "The profile's value"
+      : isUnset(shownDefault)
+        ? ''
+        : `Default: ${valueKey(shownDefault)}`,
+  );
 
   function setText(e: Event) {
     onchange((e.currentTarget as HTMLInputElement | HTMLTextAreaElement).value);
   }
+  /** Clear the field, so it is not sent and a profile gives it again. */
+  function useProfile() {
+    ontouch?.();
+    customOpen = false;
+    onchange(undefined);
+  }
   function pickChip(v: string) {
-    // Clicking the selected chip of an optional field without a default clears it.
-    if (!field.required && isUnset(field.default) && valueKey(value) === v) onchange(undefined);
+    // Clicking the selected chip of an optional field without a default, or of one a profile sets,
+    // clears it.
+    const clears = (!field.required && isUnset(shownDefault)) || providedBy !== null;
+    if (clears && valueKey(value) === v) onchange(undefined);
     else onchange(v);
   }
   function pickPreset(v: unknown) {
@@ -139,9 +176,7 @@
     <label for={id} id={`${id}-label`}>
       {labelOf(field)}{#if field.unit}<span class="unit">
           [{field.unit}]</span
-        >{/if}{#if field.required}<span class="req" aria-hidden="true">*</span><span
-          class="sr-only"
-        >
+        >{/if}{#if requiredMark}<span class="req" aria-hidden="true">*</span><span class="sr-only">
           (required)</span
         >{/if}
     </label>
@@ -164,6 +199,20 @@
     {#if hiddenByAuthor}<span class="tag">hidden by author</span>{/if}
     {#if showName}<code class="name">{field.name}</code>{/if}
   </div>
+  {#if note}
+    <!-- Left unset, the param is not sent, so a profile gives it; which one, when several do, is
+         Nextflow's to decide. A switch, a chip or a preset always holds a value once touched, so
+         the field offers to give way to the profile again. -->
+    <ProfileNote id={`${id}-profile`} {note} providedBy={providedBy!} idOnText>
+      {#if note === 'override'}
+        · <button type="button" class="link use-profile" onclick={useProfile}
+          >Use the profile's value<span class="sr-only"> for {labelOf(field)}</span></button
+        >
+      {/if}
+    </ProfileNote>
+  {:else if clearsDefault}
+    <p class="cleared-note" id={`${id}-profile`}>a chosen profile clears its default</p>
+  {/if}
   {#if field.description}<p class="desc">{field.description}</p>{/if}
   {#if help && helpOpen}<HelpPanel id={`${id}-help`} {help} />{/if}
 
@@ -183,7 +232,7 @@
           ontouch?.();
           onchange(!on);
         }}><span class="knob"></span></button
-      ><span class="switch-text">{on ? 'On' : 'Off'}</span>
+      ><span class="switch-text">{profileSets ? "The profile's value" : on ? 'On' : 'Off'}</span>
     {:else if useChips}
       {@const at = chipChoices.findIndex((c) => valueKey(effective) === c.value)}
       <div
@@ -226,7 +275,11 @@
         }}
       >
         <option value=""
-          >{isUnset(field.default) ? '— not set —' : `Default (${valueKey(field.default)})`}</option
+          >{profileSets
+            ? "— the profile's value —"
+            : isUnset(shownDefault)
+              ? '— not set —'
+              : `Default (${valueKey(shownDefault)})`}</option
         >
         {#each chipChoices as c}<option value={c.value}>{c.label}</option>{/each}
       </select>
@@ -356,6 +409,11 @@
 {/if}
 
 <style>
+  .cleared-note {
+    margin: 0.15rem 0 0;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
   .field {
     padding: 0.7rem 0;
     border-bottom: 1px solid var(--border);
@@ -407,6 +465,9 @@
     font-size: 0.7rem;
     color: var(--text-muted);
     margin-left: auto;
+  }
+  .use-profile {
+    font-size: 0.8rem;
   }
   .desc,
   .preset-meaning {

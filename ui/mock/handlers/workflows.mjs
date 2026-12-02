@@ -11,6 +11,7 @@ import {
   PENDING_VERSION,
   RELEASES,
   RNASEQ_ABOUT,
+  SHEET_PROFILES_VERSION,
   TYPICAL_RUNS,
   WORKFLOWS,
 } from '../fixtures/workflows.mjs';
@@ -23,7 +24,9 @@ import { HIDDEN, ME, ME_LABEL, ME_SUB } from '../state.mjs';
 const RNASEQ_VERSION_ID = 'aabbccddeeff:v1';
 // A Snakemake version whose biffix.yaml allows single-job runs (the contract test sizes one).
 const WGS_VERSION_ID = '7a8b9c0d1e2f:dev1';
-// A version whose biffix.yaml declares `profiles:` (run run_01HGW2wgs30x applied its default).
+// A version whose biffix.yaml declares `profiles:` (run run_01HGW2wgs30x applied its default): a
+// run may add `umi_test`, which provides the required `reads` and the UMI options (a switch, a
+// required choice and a field with presets), which a profile-set field must be able to give back.
 const UMI_VERSION_ID = '112233445566:v2';
 
 /** A version's current release (`VersionRelease::of`): what the list and the detail carry. */
@@ -141,11 +144,93 @@ function workflowDetail(v) {
     const base = workflowDetailBase(v);
     return {
       ...base,
-      form_schema: { ...base.form_schema, profiles: { default: ['biffix'], allowed: [] } },
+      form_schema: {
+        ...base.form_schema,
+        // Its reads and UMI options each in a card (out_dir goes under Other options).
+        fields: [
+          ...base.form_schema.fields.map((f) =>
+            f.name === 'reads' ? { ...f, section: 'reads' } : f,
+          ),
+          ...UMI_OPTIONS,
+        ],
+        sections: [
+          { id: 'reads', title: 'Reads' },
+          { id: 'umi', title: 'UMI options' },
+        ],
+        profiles: {
+          default: ['biffix'],
+          allowed: ['umi_test'],
+          provides: { biffix: [], umi_test: ['duplex', 'min_reads', 'reads', 'umi_mode'] },
+        },
+      },
     };
   }
   return workflowDetailBase(v);
 }
+// The profiled version's UMI options: each kind of control that, once touched, always holds a value.
+const UMI_OPTIONS = [
+  {
+    name: 'duplex',
+    widget: 'enum',
+    enum_values: ['true', 'false'],
+    json_type: 'boolean',
+    default: false,
+    required: false,
+    is_output: false,
+    is_secret: false,
+    is_path_input: false,
+    section: 'umi',
+  },
+  {
+    name: 'umi_mode',
+    widget: 'enum',
+    enum_values: ['simplex', 'consensus'],
+    required: true,
+    is_output: false,
+    is_secret: false,
+    is_path_input: false,
+    section: 'umi',
+  },
+  {
+    name: 'min_reads',
+    widget: 'number',
+    json_type: 'integer',
+    presets: [
+      { label: 'Strict', value: 3 },
+      { label: 'Loose', value: 1 },
+    ],
+    required: false,
+    is_output: false,
+    is_secret: false,
+    is_path_input: false,
+    section: 'umi',
+  },
+];
+// The sheet-profiles version: a required samplesheet with declared columns that `demo` provides.
+const sheetProfilesDetail = () => ({
+  ...workflowDetailBase(SHEET_PROFILES_VERSION),
+  form_schema: {
+    fields: [
+      {
+        name: 'input',
+        label: 'Samplesheet',
+        widget: 'samplesheet',
+        required: true,
+        is_output: false,
+        is_secret: false,
+        is_path_input: true,
+        samplesheet: {
+          columns: [
+            { name: 'sample', role: 'sample_id', required: true },
+            { name: 'fastq_1', role: 'read1', required: true, file: true },
+          ],
+        },
+      },
+    ],
+    warnings: [],
+    profiles: { default: ['biffix'], allowed: ['demo'], provides: { biffix: [], demo: ['input'] } },
+  },
+});
 // Its form declares the key results its analyses write (`reports:`, frozen with the form).
 const labDetail = () => ({
   ...workflowDetailBase(LAB_VERSION),
@@ -343,7 +428,14 @@ export function versionById(id) {
   const detail = detailFor(id);
   if (!detail) return null;
   const ready = detail.state === 'ready' && !detail.not_ready.length;
-  const fixture = [LAB_VERSION, PENDING_VERSION, DERIVING_VERSION, BUILDING_VERSION, ...WORKFLOWS];
+  const fixture = [
+    LAB_VERSION,
+    PENDING_VERSION,
+    DERIVING_VERSION,
+    BUILDING_VERSION,
+    SHEET_PROFILES_VERSION,
+    ...WORKFLOWS,
+  ];
   if (fixture.some((v) => v.id === id)) return { ...detail, ready };
   return { ...detail, ready, provenance: RUNS.find((x) => x.workflow === id).provenance };
 }
@@ -447,6 +539,7 @@ function detailFor(id) {
   if (id === DERIVING_VERSION.id) return derivingDetail();
   if (id === BUILDING_VERSION.id) return buildingDetail();
   if (id === LAB_VERSION_ID) return labDetail();
+  if (id === SHEET_PROFILES_VERSION.id) return sheetProfilesDetail();
   const v = WORKFLOWS.find((w) => w.id === id);
   if (v) return workflowDetail(v);
   // A version only a run mentions: a minimal detail with an empty form.

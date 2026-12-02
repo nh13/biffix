@@ -3,6 +3,7 @@
   // (2), Reference & options (3) and Review & launch (4), with a stepper above and Back / Next
   // below. Step 1, picking the pipeline, is New run.
   import { page } from '$app/state';
+  import { runTabHref } from '#lib/runs/runNav.js';
   import { setView } from '#lib/state/userPrefs.svelte.js';
   import ReviewStep from '../ReviewStep.svelte';
   import WizardStepper from '../WizardStepper.svelte';
@@ -12,6 +13,7 @@
   import FieldControl from './FieldControl.svelte';
   import FormCard from './FormCard.svelte';
   import ProblemList from './ProblemList.svelte';
+  import ProfilesCard from './ProfilesCard.svelte';
   import RunDetailsCard from './RunDetailsCard.svelte';
   import SectionCards from './SectionCards.svelte';
   import WizardLaunchCard from './WizardLaunchCard.svelte';
@@ -66,6 +68,8 @@
         >
       </div>
     {/if}
+    <!-- Ahead of the samples: a profile (such as a pipeline's `test`) may provide them. -->
+    <ProfilesCard level={3} />
     <FormCard label="Samples">
       {#if form.steps.samples.length === 0}
         <p class="muted">
@@ -100,6 +104,9 @@
       samples={form.reviewSamples}
       reference={form.reviewRef}
       options={form.reviewChanged}
+      profiles={form.profiled
+        ? { defaults: form.schema.profiles?.default ?? [], chosen: form.profiles }
+        : null}
       stepHref={form.nav.stepHref}
       onnav={form.nav.navTo}
     />
@@ -107,7 +114,10 @@
     <WizardLaunchCard />
   {/if}
   <!-- On every step: a Re-run whose pre-fill failed says so wherever it lands. -->
-  {#if form.launchError}<p class="launch-error" role="alert">{form.launchError}</p>{/if}
+  {#if form.acceptedRun}<p class="launch-error" role="alert">
+      {form.acceptedRun.message}
+      <a href={runTabHref(form.acceptedRun.runId, 'overview')}>Open run {form.acceptedRun.runId}</a>
+    </p>{:else if form.launchError}<p class="launch-error" role="alert">{form.launchError}</p>{/if}
   {#if !form.loadingRun}
     <footer class="wizard-nav">
       {#if form.nav.formStep === 2}
@@ -202,6 +212,10 @@
   .launch-error {
     color: var(--fg-fail);
     font-size: 0.8rem;
+  }
+  .launch-error a {
+    color: inherit;
+    text-decoration: underline;
   }
   .muted {
     font-size: 0.85rem;

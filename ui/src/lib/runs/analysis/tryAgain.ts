@@ -114,8 +114,9 @@ export function sampleToFix(
  * pre-filled from the run (`?from=`, plus `&resume=1` when `resume`) and launched untouched (the
  * same pre-fill and the same [`launchParts`]); `null` whenever that form would not launch
  * untouched, so the caller opens it instead: a secret param to type again (its recorded value is
- * redacted), a reference to choose (or a bundle no longer offered), or a param or samplesheet row
- * it reports.
+ * redacted), a reference to choose (or a bundle no longer offered), Nextflow profiles to choose
+ * again (the run's were unreadable, or not all still offered), or a param or samplesheet row it
+ * reports.
  *
  * `offered` is the bundles the form's reference dropdown offers (`null` when not loaded): with it,
  * the chosen bundle fills exactly its own params, as in the form once its bundles load; without it,
@@ -135,6 +136,8 @@ export function tryAgainRequest(
   const schema = parseSchema(version.form_schema);
   const prefill = prefillFromRun(run, schema, resume);
   if (prefill.secrets.length > 0) return null;
+  // The prior run's profiles unread, or not all offered: the form says so and lets them be chosen.
+  if (prefill.profilesNote !== null) return null;
   if (prefill.experiment && !openExperiments?.includes(prefill.experiment)) return null;
   if (referenceProblem(schema, prefill.reference, offered) !== null) return null;
   const parts = launchParts({
@@ -146,6 +149,7 @@ export function tryAgainRequest(
     sheetModes: pathSheetModes(schema, Object.keys(prefill.values)),
     reference: prefill.reference,
     bundle: chosenBundle(prefill.reference, offered),
+    profiles: prefill.profiles,
   });
   if (parts.errors.length > 0 || parts.sheetProblems.length > 0) return null;
   return launchRequest({
@@ -159,5 +163,6 @@ export function tryAgainRequest(
     from: { runId: run.run_id, resume, images: prefill.images, singleJob: prefill.singleJob },
     retention: prefill.retention,
     experiment: prefill.experiment,
+    profiles: prefill.profiles,
   });
 }

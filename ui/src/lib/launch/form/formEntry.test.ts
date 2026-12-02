@@ -31,6 +31,7 @@ const snapshot = (extra: Partial<FormSnapshot> = {}): FormSnapshot => ({
   refChoice: NO_CHOICE,
   retention: 'default',
   experiment: null,
+  profiles: [],
   runName: 'run 1',
   from: null,
   notice: null,
@@ -46,6 +47,7 @@ describe('fingerprint', () => {
     expect(fingerprint(snapshot({ runName: 'run 2' }))).not.toBe(at);
     expect(fingerprint(snapshot({ retention: 'keep' }))).not.toBe(at);
     expect(fingerprint(snapshot({ experiment: 'e1' }))).not.toBe(at);
+    expect(fingerprint(snapshot({ profiles: ['test'] }))).not.toBe(at);
     expect(fingerprint(snapshot({ refChoice: { bundle: 'grch38', custom: false } }))).not.toBe(at);
   });
 
@@ -83,7 +85,13 @@ describe('draftEntry', () => {
       // An empty name keeps the fresh form's.
       runName: 'fresh name',
       experiment: null,
+      profiles: [],
     });
+  });
+
+  it('restores chosen profiles, alone too', () => {
+    const draft = { values: {}, runName: 'fresh name', profiles: ['test'] };
+    expect(draftEntry(schema, draft, fresh)?.profiles).toEqual(['test']);
   });
 
   it("restores a name, a retention or an experiment alone, and the link's experiment wins", () => {

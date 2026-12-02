@@ -52,6 +52,8 @@ import {
   type LaunchTarget,
   type Problem,
 } from '../form';
+import { choosableProfiles, droppedProfilesError, hasProfiles, toggleProfile } from '../profiles';
+import { droppedProfilesRun, recordDroppedProfiles } from '../droppedProfiles.svelte';
 import {
   bundleParams,
   choiceFor,
@@ -144,6 +146,21 @@ export class LaunchForm {
   retention = $state<Retention>('default');
   /** The experiment to launch into (the wizard's Review; `?experiment=` preselects it). */
   experiment = $state<string | null>(null);
+  /**
+   * The Nextflow profiles chosen beyond the version's defaults, in the order chosen (passed to
+   * Nextflow in that order; its v2 config parser applies them so).
+   */
+  profiles = $state<string[]>([]);
+  /**
+   * The run the backend accepted without the profiles it was sent (`droppedProfilesRun`), while
+   * this launch would send profiles too: the backend would drop them again, so the form links that
+   * run and launches nothing. A launch without profiles may go ahead.
+   */
+  readonly acceptedRun = $derived(this.profiles.length > 0 ? droppedProfilesRun() : null);
+  /** Whether the version declares profiles, so the form offers them and the launch sends them. */
+  readonly profiled = $derived(hasProfiles(this.schema));
+  /** The profiles the picker offers to choose: each allowed one that is not a default. */
+  readonly choosable = $derived(choosableProfiles(this.schema));
   readonly retentionChoices = $derived(
     retentionOptions(this.detail.retention_days, this.retention),
   );
@@ -157,7 +174,9 @@ export class LaunchForm {
   loadingRun = $state(false);
   /** The launch buttons are off while launching, while a Re-run's pre-fill loads, and in a
    * preview. */
-  readonly launchDisabled = $derived(this.launching || this.loadingRun || this.preview);
+  readonly launchDisabled = $derived(
+    this.launching || this.loadingRun || this.preview || this.acceptedRun !== null,
+  );
 
   // Read as plain strings, so a change of the wizard's `?step=` never reloads the form.
   readonly fromParam = $derived(page.url.searchParams.get('from'));
@@ -205,9 +224,13 @@ export class LaunchForm {
       sheetModes: this.sheetModes,
       reference: this.refChoice,
       bundle: this.chosen,
+      profiles: this.profiles,
     }),
   );
   readonly inactive = $derived(this.parts.inactive);
+  /** Each param the run's profiles set → the profiles that set it. */
+  readonly provided = $derived(this.parts.provided);
+  readonly cleared = $derived(this.parts.cleared);
   readonly rowFields = $derived(this.parts.rowFields);
   readonly params = $derived(this.parts.params);
   readonly errors = $derived(this.parts.errors);
@@ -274,6 +297,7 @@ export class LaunchForm {
           experiment: this.experiment,
           // A linked experiment the project does not offer was dropped, not changed by the user.
           defaultExperiment: this.#startExperiment(),
+          profiles: this.profiles,
         },
       }),
   );
@@ -317,6 +341,7 @@ export class LaunchForm {
       sheetModes: this.sheetModes,
       tables: this.tables,
       params: this.params,
+      provided: this.provided,
     }),
   );
   readonly reviewRef = $derived(
@@ -326,6 +351,7 @@ export class LaunchForm {
       bundle: this.chosen,
       inactive: this.inactive,
       params: this.params,
+      provided: this.provided,
     }),
   );
   readonly reviewChanged = $derived(
@@ -364,6 +390,7 @@ export class LaunchForm {
               this.tables = p.tables;
               this.refChoice = p.reference;
               this.retention = p.retention;
+              this.profiles = p.profiles;
               this.#pathModeFor(Object.keys(p.values));
               this.runName = p.runName;
               // Trying a run again lands in its experiment, unless the link names another.
@@ -374,6 +401,7 @@ export class LaunchForm {
                 secrets: p.secrets,
                 images: p.images,
                 singleJob: p.singleJob,
+                profilesNote: p.profilesNote,
               };
               // Choosing an example now asks before replacing the pre-filled form.
               this.dirty = true;
@@ -400,6 +428,7 @@ export class LaunchForm {
           this.retention = draft.retention;
           this.runName = draft.runName;
           this.experiment = draft.experiment;
+          this.profiles = draft.profiles.filter((n) => this.choosable.includes(n));
           this.dirty = true;
           this.notice = 'draft';
         }
@@ -446,6 +475,7 @@ export class LaunchForm {
         reference: $state.snapshot(this.refChoice) as RefChoice,
         retention: this.retention,
         experiment: this.experiment,
+        profiles: [...this.profiles],
       };
       if (!this.dirty || this.from || this.preview) return;
       saveDraft(this.detail.id, snapshot);
@@ -544,6 +574,7 @@ export class LaunchForm {
     this.refChoice = NO_CHOICE;
     this.retention = 'default';
     this.experiment = this.experimentParam;
+    this.profiles = [];
     this.runName = this.#defaultRunName();
     this.exampleChoice.reset();
     this.revealed = new Set();
@@ -571,6 +602,11 @@ export class LaunchForm {
   }
   setRetention(r: Retention) {
     this.retention = r;
+    this.dirty = true;
+  }
+  /** Choose a profile (after those already chosen) or drop one; the others keep their order. */
+  setProfile(name: string, on: boolean) {
+    this.profiles = toggleProfile(this.choosable, this.profiles, name, on);
     this.dirty = true;
   }
   /** A samplesheet param switched between rows and an existing sheet file's path. */
@@ -633,6 +669,7 @@ export class LaunchForm {
       refChoice: $state.snapshot(this.refChoice) as RefChoice,
       retention: this.retention,
       experiment: this.experiment,
+      profiles: [...this.profiles],
       runName: this.runName,
       from: $state.snapshot(this.from) as FromRun | null,
       notice: this.notice,
@@ -646,6 +683,7 @@ export class LaunchForm {
     this.refChoice = b.refChoice;
     this.retention = b.retention;
     this.experiment = b.experiment;
+    this.profiles = b.profiles;
     this.runName = b.runName;
     this.from = b.from;
     this.notice = undoNotice(b.notice);
@@ -696,6 +734,7 @@ export class LaunchForm {
       name: this.runName,
       experiment: this.experiment,
       images: this.from?.images ?? [],
+      profiles: this.profiles,
       rowSheets: this.filledSheets.map((f) => f.name),
       secrets: this.schema.fields.filter((f) => f.is_secret).map((f) => f.name),
     });
@@ -749,7 +788,7 @@ export class LaunchForm {
   // -- Launch -------------------------------------------------------------------------------------
   launch = async () => {
     // One launch at a time, and never before a Re-run's pre-fill has loaded.
-    if (this.launching || this.loadingRun) return;
+    if (this.launching || this.loadingRun || this.acceptedRun !== null) return;
     this.attempted = true;
     this.launchError = null;
     if (this.problems.length > 0) {
@@ -774,12 +813,20 @@ export class LaunchForm {
       },
       retention: this.retention,
       experiment: this.experiment,
+      profiles: this.profiles,
     });
     this.launching = true;
     try {
-      const { run_id } = await submitRun(request);
+      const answer = await submitRun(request);
+      // A backend from before per-run profiles launches without them: say so, and keep the draft
+      // (the run is not the one asked for), rather than move on as if it were.
+      const dropped = droppedProfilesError(request, answer);
+      if (dropped !== null) {
+        recordDroppedProfiles({ runId: answer.run_id, message: dropped });
+        return;
+      }
       clearDraft(this.detail.id);
-      await goto(runTabHref(run_id, 'overview'));
+      await goto(runTabHref(answer.run_id, 'overview'));
     } catch (e) {
       this.launchError = errorMessage(e);
     } finally {

@@ -1,12 +1,14 @@
 <script lang="ts">
   // The Expert view's launch form: examples, *Import YAML* and *Show all parameters* on top, then
-  // the cards in the author's section order, the advanced sections collapsed together, *Run
-  // details*, and a sticky footer that names what is left to fix and launches.
+  // the Nextflow profiles (for a version that declares them), the cards in the author's section
+  // order, the advanced sections collapsed together, *Run details*, and a sticky footer that names
+  // what is left to fix and launches.
   import AdvancedBlock from './AdvancedBlock.svelte';
   import ExamplesMenu from './ExamplesMenu.svelte';
   import FormCard from './FormCard.svelte';
   import LaunchFooter from './LaunchFooter.svelte';
   import ParamsImport from './ParamsImport.svelte';
+  import ProfilesCard from './ProfilesCard.svelte';
   import RunDetailsCard from './RunDetailsCard.svelte';
   import SectionCards from './SectionCards.svelte';
   import { launchForm } from './launchForm.svelte';
@@ -56,16 +58,20 @@
 
 {#if form.loadingRun}
   <p class="muted">Loading the earlier run…</p>
-{:else if form.schema.fields.length === 0}
-  <FormCard title="Parameters">
-    <p class="muted">
-      This version declares no parameters. Import a params file above if the workflow needs any, or
-      launch it as it is.
-    </p>
-  </FormCard>
 {:else}
-  <SectionCards cards={form.lay.cards} />
-  <AdvancedBlock groups={form.lay.advanced} />
+  <!-- Ahead of the parameters: the profiles chosen decide which of them a profile sets. -->
+  <ProfilesCard />
+  {#if form.schema.fields.length === 0}
+    <FormCard title="Parameters">
+      <p class="muted">
+        This version declares no parameters. Import a params file above if the workflow needs any,
+        or launch it as it is.
+      </p>
+    </FormCard>
+  {:else}
+    <SectionCards cards={form.lay.cards} />
+    <AdvancedBlock groups={form.lay.advanced} />
+  {/if}
 {/if}
 
 <RunDetailsCard />
