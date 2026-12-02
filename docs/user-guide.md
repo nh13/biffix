@@ -188,9 +188,10 @@ profiles:
 
 Every run of the version gets the `default` profiles. `allowed` lists the other profiles the
 version accepts; registration checks each name and evaluates it (see
-[Container images](#container-images)), but choosing profiles per run is not yet available, so
-runs use only the defaults. A Snakemake manifest that declares profiles is refused (an empty
-`profiles: {}` is ignored). A version that declares profiles needs a coordinator image recent
+[Container images](#container-images)). A run may add allowed profiles after the defaults with
+`runs submit --engine-profile` (see [From the CLI](#from-the-cli)); the launch form does not offer
+this yet. A Snakemake manifest that declares profiles is refused (an empty `profiles: {}` is
+ignored). A version that declares profiles needs a coordinator image recent
 enough to pass them (coordinator contract 3).
 
 How profiles combine with the rest of a run's configuration:
@@ -466,6 +467,10 @@ Options:
 - `--image <ref>` (repeatable) adds or overrides an image tasks may name; the run waits until it is
   imported.
 - `--experiment <id>` or `--no-experiment`.
+- `--engine-profile <a,b>` (Nextflow) adds profiles the version allows after its default ones
+  (see [Nextflow profiles](#nextflow-profiles)); a required parameter one of them sets need not be
+  given. A resume without it requests the profiles the resumed run requested; pass
+  `--engine-profile ''` for none.
 - `--single-job` runs the whole workflow as one Batch job on one host, for a version that allows
   it; `--instance <type>`, or `--cpus <n> --memory-gib <m>`, and `--single-job-queue-class <name>`
   override the version's default size and queue-class. See [single-job runs](#single-job-runs).

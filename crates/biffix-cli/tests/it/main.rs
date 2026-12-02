@@ -13,3 +13,4 @@ mod properties;
 mod refusals;
 mod register_profiles;
 mod runs_logs;
+mod submit_profiles;
