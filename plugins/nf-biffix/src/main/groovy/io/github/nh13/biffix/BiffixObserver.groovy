@@ -734,24 +734,56 @@ class BiffixObserver implements TraceObserverV2 {
     }
 
     /**
-     * Bound Nextflow's own local scheduling pool after config merge. Its ExecutorConfig gives
-     * {@code $local} precedence over generic settings (not the minimum of the two); writing the
-     * bounded effective values there preserves lower workflow limits and prevents an override
-     * from restoring the host's full memory, including the coordinator's JVM reserve.
+     * What a single-job run logs when its tasks may request more CPUs in total than the host has
+     * vCPUs; null when they may not. How many run at once is still limited by Nextflow's queue size
+     * (by default the host's vCPUs; 0 sets no limit).
      */
-    private static void clampLocalResources(Map config, Map<String, String> env) {
-        final maxCpus = Integer.parseInt(env.get('BIFFIX_SINGLE_JOB_CPUS'))
+    @PackageScope
+    static String oversubscribedWarning(int pool, int hostCpus) {
+        if (pool <= hostCpus) {
+            return null
+        }
+        return ("nf-biffix: the local executor's cpus (executor.cpus or executor.\$local.cpus) ${pool} " +
+            "exceed the host's ${hostCpus} vCPUs; running tasks may request that many CPUs in total and " +
+            'share the cores').toString()
+    }
+
+    /**
+     * Size Nextflow's local scheduling pool after config merge: memory is capped, and the CPU count
+     * is filled in. Its ExecutorConfig gives {@code $local} precedence over generic settings (not
+     * the minimum of the two); writing the effective values there preserves lower workflow limits
+     * and prevents an override from restoring the host's full memory, including the coordinator's
+     * JVM reserve.
+     *
+     * Memory is capped at the task budget. CPUs are not: the pool is a budget Nextflow sums the
+     * running tasks' {@code cpus} requests against, and nothing limits a task's CPU on the host. A
+     * workflow that sets more than the host's vCPUs ({@code executor.cpus} or {@code $local.cpus})
+     * keeps them, so tasks whose requests total more than the host has can run at once and share
+     * its cores. A larger pool can run more multi-CPU tasks at once; the limit on how many run at
+     * once is not changed (Nextflow's queue size, by default the host's vCPUs; 0 sets no limit).
+     * An oversubscribed pool is said in the log, and returned (null when the pool fits the host).
+     * Without a setting, or with 0 ("use the host" to Nextflow), the pool is the host's vCPUs; a
+     * negative count, which Nextflow would refuse, is treated the same.
+     */
+    @PackageScope
+    static String clampLocalResources(Map config, Map<String, String> env) {
+        final hostCpus = Integer.parseInt(env.get('BIFFIX_SINGLE_JOB_CPUS'))
         final maxMemory = Long.parseLong(env.get('BIFFIX_SINGLE_JOB_TASK_MEMORY_MIB')) * 1024L * 1024L
         Map executor = config.get('executor') instanceof Map ? (Map) config.get('executor') : [:]
         config.put('executor', executor)
         final effective = new ExecutorConfig(executor)
-        final cpus = effective.getExecConfigProp('local', 'cpus', maxCpus) as int
+        final cpus = effective.getExecConfigProp('local', 'cpus', hostCpus) as int
         final memory = effective.getExecConfigProp('local', 'memory', maxMemory) as MemoryUnit
         Map local = executor.get('$local') instanceof Map ? (Map) executor.get('$local') : [:]
-        // Zero CPUs means "use the host" to Nextflow, not a lower limit.
-        local.put('cpus', cpus == 0 ? maxCpus : Math.min(cpus, maxCpus))
+        final pool = cpus <= 0 ? hostCpus : cpus
+        final warning = oversubscribedWarning(pool, hostCpus)
+        if (warning) {
+            log.warn(warning)
+        }
+        local.put('cpus', pool)
         local.put('memory', new MemoryUnit(Math.min(memory.toBytes(), maxMemory)))
         executor.put('$local', local)
+        return warning
     }
 
     @Override
