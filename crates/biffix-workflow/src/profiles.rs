@@ -285,6 +285,34 @@ impl FormProfiles {
         }
     }
 
+    /// The params the `effective` profiles set: the union of what each provides, minus every
+    /// param any of them clears (`clears`). A name with no `provides` or `clears` entry adds or
+    /// removes nothing. Conservative whatever order Nextflow applies them in: a cleared param is
+    /// not counted even when another chosen profile sets it again, so a required one is asked for
+    /// rather than skipped while the run gets it null.
+    pub fn provided(&self, effective: &[String]) -> BTreeSet<String> {
+        let cleared = self.cleared_by(effective);
+        effective
+            .iter()
+            .filter_map(|p| self.provides.get(p))
+            .flatten()
+            .filter(|n| !cleared.contains(n))
+            .cloned()
+            .collect()
+    }
+
+    /// The params the `effective` profiles clear (`clears`): the run may get them null, even when
+    /// another of them sets them again or the field has a default, so a required one needs a value
+    /// ([`validate_params_provided`](crate::validate::validate_params_provided)).
+    pub fn cleared(&self, effective: &[String]) -> BTreeSet<String> {
+        self.cleared_by(effective).into_iter().cloned().collect()
+    }
+
+    /// [`cleared`](Self::cleared), borrowed.
+    fn cleared_by<'a>(&'a self, effective: &[String]) -> BTreeSet<&'a String> {
+        effective.iter().filter_map(|p| self.clears.get(p)).flatten().collect()
+    }
+
     /// Whether a run may request `name`: a default or allowed one.
     fn allows(&self, name: &str) -> bool {
         self.default.iter().chain(&self.allowed).any(|n| n == name)
@@ -619,5 +647,61 @@ mod tests {
         let back: FormProfiles =
             serde_json::from_value(serde_json::json!({"default": ["biffix"], "later": 1})).unwrap();
         assert_eq!(back, form(&["biffix"], &[]));
+    }
+
+    #[test]
+    fn provided_unions_effective() {
+        let p = FormProfiles {
+            provides: BTreeMap::from([
+                ("biffix".to_string(), names(&["input", "outdir"])),
+                ("test".to_string(), names(&["genome", "input"])),
+                ("fast".to_string(), names(&[])),
+                ("unused".to_string(), names(&["max_cpus"])),
+            ]),
+            ..form(&["biffix"], &["test", "fast", "unused"])
+        };
+        assert_eq!(
+            p.provided(&names(&["biffix", "test", "fast", "missing"])),
+            BTreeSet::from(["genome".to_string(), "input".to_string(), "outdir".to_string()])
+        );
+        assert!(p.provided(&[]).is_empty());
+    }
+
+    /// A param any effective allowed profile clears is not provided, whatever provides it and in
+    /// whatever order: conservative, so the form asks for it rather than skip a needed one.
+    #[test]
+    fn provided_drops_what_a_chosen_profile_clears() {
+        let p = FormProfiles {
+            provides: BTreeMap::from([
+                ("biffix".to_string(), names(&["genome", "mode"])),
+                ("clear".to_string(), names(&[])),
+                ("again".to_string(), names(&["genome"])),
+            ]),
+            clears: BTreeMap::from([("clear".to_string(), names(&["genome"]))]),
+            ..form(&["biffix"], &["clear", "again"])
+        };
+        let mode = BTreeSet::from(["mode".to_string()]);
+        let both = BTreeSet::from(["genome".to_string(), "mode".to_string()]);
+        assert_eq!(p.provided(&names(&["biffix"])), both);
+        assert_eq!(p.provided(&names(&["biffix", "again"])), both);
+        assert_eq!(p.provided(&names(&["biffix", "clear"])), mode);
+        // A later profile that sets it again does not bring it back.
+        assert_eq!(p.provided(&names(&["biffix", "clear", "again"])), mode);
+        assert_eq!(p.provided(&names(&["biffix", "again", "clear"])), mode);
+    }
+
+    /// What the effective profiles clear, whoever sets it again; a default clears nothing.
+    #[test]
+    fn cleared_unions_effective_clears() {
+        let p = FormProfiles {
+            provides: BTreeMap::from([("again".to_string(), names(&["genome"]))]),
+            clears: BTreeMap::from([("clear".to_string(), names(&["genome", "mode"]))]),
+            ..form(&["biffix"], &["clear", "again"])
+        };
+        let both = BTreeSet::from(["genome".to_string(), "mode".to_string()]);
+        assert!(p.cleared(&names(&["biffix"])).is_empty());
+        assert!(p.cleared(&names(&["biffix", "again"])).is_empty());
+        assert_eq!(p.cleared(&names(&["biffix", "clear"])), both);
+        assert_eq!(p.cleared(&names(&["biffix", "clear", "again"])), both);
     }
 }
