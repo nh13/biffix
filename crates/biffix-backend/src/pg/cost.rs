@@ -46,13 +46,18 @@ impl PgStore {
         )))
         .bind(run_id.as_str())
         .fetch_all(&self.pool);
-        let pending_sql = pending_jobs_sql();
-        let pending = sqlx::query_scalar::<_, i64>(AssertSqlSafe(pending_sql))
+        // The pending count and the start-unknown count in one round trip.
+        let counts_sql = format!(
+            "SELECT ({}) AS pending, ({}) AS start_unknown",
+            pending_jobs_sql(),
+            start_unknown_executions_sql()
+        );
+        let counts = sqlx::query_as::<_, (i64, i64)>(AssertSqlSafe(counts_sql))
             .bind(run_id.as_str())
             .bind(pricing_window_start())
             .fetch_one(&self.pool);
-        let (rows, pending_jobs) =
-            tokio::try_join!(rows.err_into::<StoreError>(), pending.err_into::<StoreError>())?;
+        let (rows, (pending_jobs, start_unknown_executions)) =
+            tokio::try_join!(rows.err_into::<StoreError>(), counts.err_into::<StoreError>())?;
         let cost_rows: Vec<crate::store::cost::CostRow> = rows
             .into_iter()
             .map(|r| {
@@ -76,7 +81,10 @@ impl PgStore {
                 }
             })
             .collect();
-        let cost = crate::store::cost::run_cost(&cost_rows, final_attempts, pending_jobs);
+        // The executions the estimate leaves out never make a cost on their own: they are carried
+        // on one that exists because something is priced or pending.
+        let cost = crate::store::cost::run_cost(&cost_rows, final_attempts, pending_jobs)
+            .map(|cost| biffix_api::RunCost { start_unknown_executions, ..cost });
         Ok((cost, cost_rows))
     }
 }
@@ -95,6 +103,37 @@ fn pricing_window_start() -> i64 {
 /// reason counts once.
 fn pending_jobs_sql() -> String {
     format!("SELECT COUNT(*) AS pending FROM ({}) p", pending_jobs_from("$1", "$2").join(" UNION "))
+}
+
+/// The number of the run (`$1`)'s executions the estimate leaves out because AWS has not reported
+/// when they started: each ended with no start, so it has no run time to price. Read from the
+/// projection, so it counts an execution as soon as the fold has it (the pricer's `start_unknown`
+/// records lag a reconcile tick and stop at the pricing window). Not counted:
+/// - an execution whose container never started ([`biffix_db::rules::never_started`]): it had no
+///   run time, so nothing is left out;
+/// - one with a cost line (priced from a start the fold has since dropped, until the pricer drops
+///   the line), so it is never both priced and counted;
+/// - one of a job priced the legacy way whose start is known (an attempt's `started_at`, or the
+///   coordinator's own start fact): that job's one line over its whole span covers the execution,
+///   once it is priced. A legacy job with no start gets no line, so its executions are counted.
+fn start_unknown_executions_sql() -> String {
+    use biffix_db::rules;
+    format!(
+        "SELECT COUNT(*) FROM execution_projection x \
+         WHERE x.run_id = $1 AND x.ended AND x.started_at IS NULL AND NOT {never_started} \
+           AND NOT EXISTS (SELECT 1 FROM execution_cost sc \
+                WHERE sc.run_id = x.run_id AND sc.execution_id = x.execution_id) \
+           AND ({by_execution} \
+                OR NOT (EXISTS (SELECT 1 FROM attempt_projection sa \
+                          WHERE sa.run_id = x.run_id AND sa.batch_job_id = x.batch_job_id \
+                            AND sa.started_at IS NOT NULL) \
+                        OR (x.role = '{coordinator}' AND EXISTS \
+                          (SELECT 1 FROM ({coordinator_window}) sw WHERE sw.started IS NOT NULL))))",
+        never_started = rules::never_started("x.status_reason"),
+        by_execution = rules::prices_by_execution("x.run_id", "x.batch_job_id"),
+        coordinator = rules::JobRole::Coordinator.as_str(),
+        coordinator_window = rules::coordinator_window("x.batch_job_id"),
+    )
 }
 
 /// Whether any of the run `run`'s jobs is pending ([`pending_jobs_from`], with `window` the pricing

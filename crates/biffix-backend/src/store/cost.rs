@@ -116,6 +116,8 @@ pub(crate) fn run_cost(
         winning_usd: winning,
         priced_jobs: jobs.len() as i64,
         priced_executions: executions,
+        // Counted from the projection by the store, not from the cost lines.
+        start_unknown_executions: 0,
         lost_usd: lost,
         pending_jobs,
         price_sources: sources.into_iter().collect(),

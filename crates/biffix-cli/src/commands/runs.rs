@@ -655,13 +655,16 @@ fn detail_json(detail: &RunDetail, why: Option<&FailureSummary>) -> serde_json::
     out
 }
 
-/// The human rendering of a run's detail: its state, the executions it lost with their host, its
-/// tasks, and why it failed when it did.
+/// The human rendering of a run's detail: its state, the executions it lost with their host, the
+/// executions its cost estimate leaves out, its tasks, and why it failed when it did.
 fn detail_text(detail: &RunDetail, why: Option<&FailureSummary>, asked: Asked) -> String {
     let s = &detail.summary;
     let mut out = terminal_safe(&format!("{}  {}", s.run_id, s.state), true) + "\n";
     if let Some(lost) = &detail.interruptions {
         out.push_str(&interruptions_line(lost));
+    }
+    if let Some(n) = detail.cost.as_ref().map(|c| c.start_unknown_executions).filter(|n| *n > 0) {
+        out.push_str(&start_unknown_line(n));
     }
     for t in &detail.tasks {
         let mut notes = Vec::new();
@@ -691,6 +694,16 @@ fn detail_text(detail: &RunDetail, why: Option<&FailureSummary>, asked: Asked) -
 /// `n` and the noun for it, singular or plural.
 fn count(n: i64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The note that the run's cost estimate leaves out `n` executions, because AWS has not reported
+/// when they started (ends with a newline).
+fn start_unknown_line(n: i64) -> String {
+    let they = if n == 1 { "it" } else { "they" };
+    format!(
+        "cost: {} not priced (AWS has not reported when {they} started)\n",
+        count(n, "execution", "executions")
+    )
 }
 
 /// A run's interruptions as one line (ends with a newline), e.g.
@@ -1431,6 +1444,30 @@ mod tests {
         );
         // No start reported for any: no time.
         assert_eq!(line(1, 0, 0.0), "interruptions: 1 execution lost (1 host lost)\n");
+    }
+
+    #[test]
+    fn a_run_s_text_says_when_its_cost_leaves_executions_out() {
+        let mut run = run_json("succeeded");
+        run["cost"] = serde_json::json!({
+            "estimated_usd": 1.0, "compute_usd": 1.0, "ebs_usd": 0.0, "coordinator_usd": 0.0,
+            "winning_usd": 1.0, "priced_jobs": 1, "pending_jobs": 0, "price_sources": [],
+            "by_instance_type": [], "start_unknown_executions": 2,
+        });
+        let detail: RunDetail = serde_json::from_value(run.clone()).unwrap();
+        assert_eq!(
+            detail_text(&detail, None, Asked::Once),
+            "run-x  succeeded\n\
+             cost: 2 executions not priced (AWS has not reported when they started)\n"
+        );
+        assert_eq!(
+            start_unknown_line(1),
+            "cost: 1 execution not priced (AWS has not reported when it started)\n"
+        );
+        // None left out: no line.
+        run["cost"]["start_unknown_executions"] = 0.into();
+        let detail: RunDetail = serde_json::from_value(run).unwrap();
+        assert_eq!(detail_text(&detail, None, Asked::Once), "run-x  succeeded\n");
     }
 
     #[test]

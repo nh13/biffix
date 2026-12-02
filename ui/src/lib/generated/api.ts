@@ -2817,6 +2817,16 @@ export interface components {
        */
       priced_jobs: number;
       /**
+       * Format: int64
+       * @description Executions the estimate leaves out because AWS has not reported when they started (for
+       *     example, a job first described after it had finished): each ended with no start, so it has
+       *     no run time to price. One whose start arrives later is no longer counted, and can be priced
+       *     on a later reconcile tick. Not counted: an execution whose container never started (it had
+       *     no run time), one that already has a cost line, and one of a job priced as one line over its
+       *     whole span whose start is known, which covers it. Omitted at 0.
+       */
+      start_unknown_executions?: number;
+      /**
        * Format: double
        * @description Only each task's final attempt, plus the coordinator, each by its last execution (or, for a
        *     job priced before executions were, the whole job), unless that execution lost its host

@@ -910,6 +910,14 @@ host (a spot reclaim), the time on the lost host is priced too, at that host's p
 cost estimate (in the API, `cost.lost_usd`) says how much of it was lost that way. A job that ran on
 hosts priced from different sources shows its price source as `mixed`. A run's cost grows while it
 runs and settles when every job has ended; a job priced in part counts as both priced and pending
-until all of it is priced. The **Usage** page (Expert view) sums estimated cost over a period,
-grouped by month, workflow, submitter, instance type or project, and exports CSV. These are
+until all of it is priced. When biffix learns of a job's execution only from its end (AWS reported
+no start for it, as for a job first described after it finished), the execution has no run time to
+price, and the estimate leaves its time out. `biffix runs show` says how many executions that is
+once a job of the run is priced or pending, and the run's cost panel once a job is priced (in the
+API, `cost.start_unknown_executions`, on the run's cost); a run with neither says nothing of them.
+The count leaves out an execution whose container never started (it had no run time), one that
+already has a cost line, and one of a job priced as one line over its whole span whose start is
+known (that line covers it). If AWS reports the start later, the execution stops being counted and
+can be priced on a later reconcile tick. The **Usage** page (Expert view) sums estimated cost over a
+period, grouped by month, workflow, submitter, instance type or project, and exports CSV. These are
 estimates; your AWS bill is the authority.
