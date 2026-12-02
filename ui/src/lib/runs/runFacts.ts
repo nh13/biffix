@@ -16,11 +16,15 @@ export function paramEntries(params: RunDetail['params'] | undefined): [string, 
 /** The cost estimate's basis, for its tooltip: its price sources and what it leaves out. */
 export function costBasis(cost: RunDetail['cost'] | undefined | null): string {
   if (!cost) return '';
+  const startUnknown = cost.start_unknown_executions ?? 0;
   return [
     `Estimated from ${plural(cost.priced_jobs, 'job')}: ` +
       cost.price_sources.map(priceSourceLabel).join('; ') +
       '.',
     cost.pending_jobs > 0 ? `${plural(cost.pending_jobs, 'job')} not priced yet.` : '',
+    startUnknown > 0
+      ? `${plural(startUnknown, 'execution')} not priced (AWS has not reported when ${startUnknown === 1 ? 'it' : 'they'} started).`
+      : '',
     'Compute + root volume for the time each job ran; excludes host boot/idle, credits and Savings Plans. Not the bill.',
   ]
     .filter(Boolean)

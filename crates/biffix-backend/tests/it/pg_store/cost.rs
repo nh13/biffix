@@ -778,3 +778,96 @@ async fn a_runs_cost_counts_executions_priced_and_cost_lost_with_a_host() {
     assert_eq!(cost.winning_usd, 1.5 + 0.125);
     assert_eq!(cost.estimated_usd, 0.3125 + 0.125 + 0.75 + 1.5);
 }
+
+/// A run's cost counts the executions it leaves out because AWS has not reported when they started:
+/// those of a job priced per execution, and those of a legacy job whose start is unknown too (it
+/// gets no line). Not counted: a container that never started, an execution that has a cost line,
+/// one of a legacy job with a known start (its line covers it), and another run's.
+#[tokio::test]
+#[ignore = "requires --features pg + the Postgres harness"]
+async fn a_runs_cost_counts_the_executions_it_leaves_out_for_want_of_a_start() {
+    let pool = migrated_pool("run_cost_start_unknown_executions").await;
+    exec_all(
+        &pool,
+        &[
+            "INSERT INTO host_registry (container_instance_id, ec2_instance_id, cluster_arn, \
+               instance_type, detail_version, raw_detail, first_seen_at) VALUES \
+               ('ci-1', 'i-1', 'c', 'c6a.4xlarge', 1, '{}'::jsonb, 1)",
+            "INSERT INTO run_projection (run_id, state, coordinator_job_id) VALUES \
+               ('r', 'succeeded', 'coord'), ('other', 'succeeded', NULL), \
+               ('bare', 'succeeded', NULL)",
+            // j-legacy-known's attempt has a start (its legacy line covers x6); j-legacy-lost's
+            // has none, so it never gets a line.
+            "INSERT INTO attempt_projection (run_id, batch_job_id, task_key, attempt, state, \
+               instance_id, started_at, finished_at) VALUES \
+               ('r','j-legacy-known','k1',1,'succeeded','ci-1',5,40), \
+               ('r','j-legacy-lost','k2',1,'succeeded','ci-1',NULL,40)",
+            // (execution, job, role, start, reason). j-exec ran x1 and x2..x4 ended with no start:
+            // x2 counts, x3's container never started, x4 has a (stale) line. x5 is a legacy job's
+            // with no start anywhere; x6 a legacy job's with a known start; x7 the coordinator's,
+            // whose own start fact is known. y1 is another run's; z1 a run with nothing priced.
+            "INSERT INTO execution_projection (run_id, execution_id, batch_job_id, role, ordinal, \
+               is_final, ended, instance_id, started_at, stopped_at, status_reason) VALUES \
+               ('r','x1','j-exec','task',1,false,true,'ci-1',10,20,NULL), \
+               ('r','x2','j-exec','task',2,false,true,'ci-1',NULL,30,'Host EC2 (instance i-1) terminated.'), \
+               ('r','x3','j-exec','task',3,false,true,'ci-1',NULL,35, \
+                 'Task failed to start: CannotPullContainerError: manifest unknown'), \
+               ('r','x4','j-exec','task',4,true,true,'ci-1',NULL,40,NULL), \
+               ('r','x5','j-legacy-lost','task',1,true,true,'ci-1',NULL,40,NULL), \
+               ('r','x6','j-legacy-known','task',1,true,true,'ci-1',NULL,40,NULL), \
+               ('r','x7','coord','coordinator',1,true,true,'ci-1',NULL,40,NULL), \
+               ('other','y1','j-y','task',1,true,true,'ci-1',NULL,40,NULL), \
+               ('bare','z1','j-z','task',1,true,true,'ci-1',NULL,40,NULL)",
+            "INSERT INTO execution_cost (run_id, execution_id, batch_job_id, role, instance_type, \
+               hours, price_per_hour, price_source, compute_usd, ebs_usd, instance_id, \
+               started_at, stopped_at) VALUES \
+               ('r','x1','j-exec','task','c6a.4xlarge',1,1,'on_demand',1,0,'ci-1',10,20), \
+               ('r','x4','j-exec','task','c6a.4xlarge',1,1,'on_demand',1,0,'ci-1',15,40)",
+            "INSERT INTO run_events (dedup_key, ts_micros, source, kind, batch_job_id, \
+               schema_version, payload) VALUES \
+               ('aws:coord:task_started', 5, 'aws-batch', 'task_started', 'coord', 1, '{}')",
+        ],
+    )
+    .await;
+    let store = PgStore::new(pool.clone());
+    let counted = |run: &'static str| {
+        let store = &store;
+        async move {
+            store.get_run(&RunId::new(run)).await.unwrap().cost.map(|c| c.start_unknown_executions)
+        }
+    };
+    // x2 and x5.
+    assert_eq!(counted("r").await, Some(2));
+    // Executions left out make no cost on their own: nothing of 'bare' is priced or pending.
+    assert_eq!(counted("bare").await, None);
+    // Once x2's start is folded in, it is to be priced, not left out.
+    exec_all(&pool, &["UPDATE execution_projection SET started_at = 25 WHERE execution_id = 'x2'"])
+        .await;
+    assert_eq!(counted("r").await, Some(1));
+}
+
+/// `rules::never_started` in SQL says what the failure summary's test says: "Task failed to start",
+/// or any `Cannot…ContainerError` as a word of its own; NULL and other reasons are not.
+#[tokio::test]
+#[ignore = "requires --features pg + the Postgres harness"]
+async fn never_started_in_sql_matches_the_failure_summary_s_test() {
+    let pool = migrated_pool("never_started_sql").await;
+    let sql = format!("SELECT {}", biffix_db::rules::never_started("$1::text"));
+    for (reason, never) in [
+        (Some("Task failed to start"), true),
+        (Some("CannotPullContainerError: manifest unknown"), true),
+        (Some("Task failed to start: CannotCreateContainerError: …"), true),
+        (Some("CannotInspectContainerError"), true),
+        (Some("Essential container in task exited"), false),
+        (Some("Host EC2 (instance i-1) terminated."), false),
+        (Some("notCannotPullContainerError"), false),
+        (None, false),
+    ] {
+        let got: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(reason)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(got, never, "{reason:?}");
+    }
+}

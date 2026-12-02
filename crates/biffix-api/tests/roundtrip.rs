@@ -553,6 +553,7 @@ fn run_list_and_detail_round_trip_minimal() {
             winning_usd: 1.0,
             priced_jobs: 3,
             priced_executions: 0,
+            start_unknown_executions: 0,
             lost_usd: 0.0,
             pending_jobs: 1,
             price_sources: vec!["on_demand".into(), "spot_history".into()],
@@ -1183,6 +1184,7 @@ fn an_older_server_s_cost_without_execution_fields_reads_as_none_priced_or_lost(
         winning_usd: 1.0,
         priced_jobs: 3,
         priced_executions: 2,
+        start_unknown_executions: 3,
         lost_usd: 0.25,
         pending_jobs: 1,
         price_sources: vec!["spot_history".into()],
@@ -1190,11 +1192,23 @@ fn an_older_server_s_cost_without_execution_fields_reads_as_none_priced_or_lost(
     };
     rt(cost.clone());
     let mut old = serde_json::to_value(&cost).unwrap();
-    for key in ["priced_executions", "lost_usd"] {
+    for key in ["priced_executions", "start_unknown_executions", "lost_usd"] {
         assert!(old.as_object_mut().unwrap().remove(key).is_some(), "{key} is sent");
     }
     let read: RunCost = serde_json::from_value(old).unwrap();
-    assert_eq!(read, RunCost { priced_executions: 0, lost_usd: 0.0, ..cost });
+    assert_eq!(
+        read,
+        RunCost {
+            priced_executions: 0,
+            start_unknown_executions: 0,
+            lost_usd: 0.0,
+            ..cost.clone()
+        }
+    );
+    // Omitted at 0.
+    let none_left_out =
+        serde_json::to_value(RunCost { start_unknown_executions: 0, ..cost }).unwrap();
+    assert!(none_left_out.get("start_unknown_executions").is_none(), "{none_left_out}");
 }
 
 #[test]

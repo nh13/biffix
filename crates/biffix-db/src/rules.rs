@@ -166,6 +166,17 @@ pub fn execution_not_yet_priced(x: &str) -> String {
     )
 }
 
+/// The status reason `reason` (an SQL expression, NULL allowed) says the job's container never
+/// started: "Task failed to start", or an ECS `Cannot…ContainerError` (pull, create, start,
+/// inspect) as a word of its own. The SQL form of `biffix_core`'s `translate::never_started`
+/// test, which the failure summary applies. NULL reads as false.
+pub fn never_started(reason: &str) -> String {
+    format!(
+        "COALESCE(lower({reason}) LIKE '%task failed to start%' \
+            OR lower({reason}) ~ '(^|[^a-z0-9])cannot[a-z0-9]*containererror([^a-z0-9]|$)', false)"
+    )
+}
+
 /// The execution aliased `x` ran: it ended, and its start is known.
 fn ran(x: &str) -> String {
     format!("{x}.ended AND {x}.started_at IS NOT NULL")

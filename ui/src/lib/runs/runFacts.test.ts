@@ -34,6 +34,20 @@ describe('costBasis', () => {
       /^Estimated from 1 job: .* 1 job not priced yet\./,
     );
   });
+  it('mentions executions not priced for want of a start', () => {
+    expect(costBasis({ ...cost!, start_unknown_executions: 1 })).toMatch(
+      /Estimated from 3 jobs: .* 1 execution not priced \(AWS has not reported when it started\)\. Compute/,
+    );
+    expect(costBasis({ ...cost!, start_unknown_executions: 2 })).toMatch(
+      / 2 executions not priced \(AWS has not reported when they started\)\. /,
+    );
+  });
+  it('says nothing of them at 0 or from an older server', () => {
+    const base =
+      'Estimated from 3 jobs: on-demand list price. Compute + root volume for the time each job ran; excludes host boot/idle, credits and Savings Plans. Not the bill.';
+    expect(costBasis(cost)).toBe(base);
+    expect(costBasis({ ...cost!, start_unknown_executions: 0 })).toBe(base);
+  });
   it('is empty without an estimate', () => {
     expect(costBasis(null)).toBe('');
   });

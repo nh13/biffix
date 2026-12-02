@@ -362,6 +362,7 @@ fn cost(usd: f64) -> biffix_api::RunCost {
         winning_usd: usd,
         priced_jobs: 1,
         priced_executions: 0,
+        start_unknown_executions: 0,
         lost_usd: 0.0,
         pending_jobs: 0,
         price_sources: vec![],

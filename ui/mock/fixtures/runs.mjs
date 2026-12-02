@@ -595,6 +595,8 @@ RUNS.push(
       winning_usd: 13.74,
       priced_jobs: 13,
       priced_executions: 2,
+      // One execution AWS reported only the end of: its time is not in the estimate.
+      start_unknown_executions: 1,
       lost_usd: 0.06,
       pending_jobs: 0,
       price_sources: ['on_demand', 'spot_history'],

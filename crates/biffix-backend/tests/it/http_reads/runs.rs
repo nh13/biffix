@@ -24,6 +24,7 @@ fn run_cost(estimated_usd: f64, priced_jobs: i64, pending_jobs: i64) -> biffix_a
         winning_usd: estimated_usd,
         priced_jobs,
         priced_executions: 0,
+        start_unknown_executions: 0,
         lost_usd: 0.0,
         pending_jobs,
         price_sources: vec![],
