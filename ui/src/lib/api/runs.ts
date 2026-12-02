@@ -140,10 +140,13 @@ export function getTaskLogs(
     limit?: number;
     /** One attempt's Batch job id; omitted ⇒ the task's display attempt. */
     job?: string;
+    /** One execution's id (`JobExecution.execution_id`) of that attempt: its own log. */
+    execution?: string;
   } = {},
 ): Promise<LogPage> {
   const body: components['schemas']['TaskLogsRequest'] = { task: taskKey };
   if (opts.job) body.job = opts.job;
+  if (opts.execution) body.execution = opts.execution;
   if (opts.cursor) body.cursor = opts.cursor;
   if (opts.direction) body.direction = opts.direction;
   if (opts.limit != null) body.limit = opts.limit;
@@ -168,6 +171,10 @@ export function getCoordinatorLogs(
 export type TaskAttemptList = JsonBody<'query_task_attempts'>;
 export type TaskAttempt = TaskAttemptList['attempts'][number];
 export type Host = NonNullable<TaskAttempt['host']>;
+/** One time AWS Batch ran an attempt's job on a host (`TaskAttempt.executions`). */
+export type JobExecution = NonNullable<TaskAttempt['executions']>[number];
+/** The run's executions that lost their host (`RunDetail.interruptions`). */
+export type RunInterruptions = NonNullable<RunDetail['interruptions']>;
 
 /**
  * Every AWS Batch attempt of one task (e.g. a spot-reclaimed attempt and its retry). The task key

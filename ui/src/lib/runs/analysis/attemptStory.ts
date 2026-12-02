@@ -22,6 +22,10 @@ export interface TryLine {
   memory: string | null;
   /** Why it ended (or what it is doing): `ran out of memory after 1 h 10 min`. */
   outcome: string;
+  /** It lost its machine and started over on another: `AWS took its machine back once and it
+   * started over on another` (a spot reclaim), else `its machine was lost once and …`. Null when
+   * that did not happen. */
+  restarted: string | null;
   /** It failed and a later try followed: `tried again automatically`. */
   retried: boolean;
   tone: TryTone;
@@ -66,7 +70,23 @@ function endedWords(a: TaskAttempt): { text: string; tone: TryTone } {
 
 /** What a try that has not ended is doing. */
 function liveWords(a: TaskAttempt): string {
+  if (a.awaiting_host) return 'waiting for a new machine';
   return a.state === 'running' ? 'running now' : 'waiting for a machine';
+}
+
+/** How often a try lost its machine and started over on another (its runs that lost their host,
+ * other than its last): "AWS took its machine back" only when every one was a spot reclaim; a
+ * host lost otherwise, or a value the UI does not know, is "its machine was lost". */
+function restartedWords(a: TaskAttempt): string | null {
+  const runs = a.executions ?? [];
+  const lost = runs.filter((x, i) => x.interruption && i < runs.length - 1);
+  if (lost.length === 0) return null;
+  const n = lost.length;
+  const times = n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`;
+  const spot = lost.every((x) => x.interruption === 'spot_reclaimed');
+  return spot
+    ? `AWS took its machine back ${times} and it started over on another`
+    : `its machine was lost ${times} and it started over on another`;
 }
 
 /** What a try still open when its analysis ended says (`terminationLabel`'s `run_ended`). */
@@ -103,6 +123,7 @@ export function attemptStory(
       where: machineWords(a.host?.capacity),
       memory,
       outcome: end ? `${end.text}${ran}` : liveWords(a),
+      restarted: restartedWords(a),
       retried: a.state === 'failed' && i < attempts.length - 1,
       tone: end ? end.tone : 'live',
     };
@@ -110,13 +131,15 @@ export function attemptStory(
 }
 
 /** One try as a sentence:
- * `Try 1 · started … · on a low-cost (spot) machine · … · tried again automatically`. */
+ * `Try 1 · started … · on a low-cost (spot) machine · … · AWS took its machine back once and it
+ * started over on another · … · tried again automatically`. */
 export function tryText(t: TryLine): string {
   return [
     t.label,
     t.started,
     t.where,
     t.memory,
+    t.restarted,
     t.outcome,
     t.retried ? 'tried again automatically' : null,
   ]

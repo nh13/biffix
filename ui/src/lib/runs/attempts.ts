@@ -1,5 +1,5 @@
-import type { TaskAttempt, Host } from '#lib/api/index.js';
-import { fmtBytes, fmtWallTime } from '#lib/util/format.js';
+import type { Host, JobExecution, RunInterruptions, TaskAttempt } from '#lib/api/index.js';
+import { fmtBytes, fmtWallTime, plural } from '#lib/util/format.js';
 import { jobCostText } from '#lib/runs/cost.js';
 
 /**
@@ -110,8 +110,112 @@ export function attemptLabel(a: TaskAttempt): string {
   const capacity = capacityLabel(a.host);
   if (capacity) parts.push(capacity);
   if (a.started_at != null) parts.push(fmtWallTime(a.started_at, a.finished_at));
+  const runs = executionsNote(a.executions);
+  if (runs) parts.push(runs);
+  if (a.awaiting_host) parts.push('waiting for a new host');
   if (a.cost) parts.push(jobCostText(a.cost.usd));
   return parts.join(' · ');
+}
+
+/**
+ * How an execution lost its host, for display: `spot reclaim` or `host lost`. Open, as the API
+ * says: a value it does not know reads as `host lost`. Undefined for one that did not lose it.
+ */
+export function interruptionLabel(x: { interruption?: string | null }): string | undefined {
+  if (!x.interruption) return undefined;
+  return x.interruption === 'spot_reclaimed' ? 'spot reclaim' : 'host lost';
+}
+
+/**
+ * An attempt's executions in a few words, when AWS Batch ran its job more than once or lost the
+ * host of its only run: `2 runs, 1 lost with its host`. Undefined otherwise (one run that kept its
+ * host is the attempt itself), and for a run recorded before executions were.
+ */
+export function executionsNote(executions?: readonly JobExecution[] | null): string | undefined {
+  const list = executions ?? [];
+  return runsWords(list.length, list.filter((x) => x.interruption).length);
+}
+
+/** `runs` runs on a host, `lost` of them lost with their host: `2 runs, 1 lost with its host`.
+ * Undefined for one run that kept its host (or none). */
+function runsWords(runs: number, lost: number): string | undefined {
+  if (runs <= 1 && lost === 0) return undefined;
+  const words = plural(runs, 'run');
+  return lost === 0
+    ? words
+    : `${words}, ${lost} lost with ${lost === 1 ? 'its host' : 'their hosts'}`;
+}
+
+/**
+ * A task's display attempt's runs in a few words, for its job pane, when AWS Batch ran it more than
+ * once or lost the host of its only run: `2 runs, 1 lost with its host · 11 min lost, 2 min
+ * waiting for a host`. From the task's counts and its span's split; undefined otherwise.
+ */
+export function taskExecutionsNote(t: {
+  executions?: number;
+  lost_executions?: number;
+  lost_seconds?: number | null;
+  wait_seconds?: number | null;
+}): string | undefined {
+  const runs = runsWords(t.executions ?? 0, t.lost_executions ?? 0);
+  if (!runs) return undefined;
+  const parts = [runs];
+  const mins = (secs?: number | null) =>
+    secs == null || secs <= 0
+      ? null
+      : secs < 60
+        ? 'under a minute'
+        : `${Math.round(secs / 60)} min`;
+  const lostTime = mins(t.lost_seconds);
+  const waitTime = mins(t.wait_seconds);
+  const time = [lostTime && `${lostTime} lost`, waitTime && `${waitTime} waiting for a host`]
+    .filter(Boolean)
+    .join(', ');
+  if (time) parts.push(time);
+  return parts.join(' · ');
+}
+
+/**
+ * One execution as a line for an attempt's execution list, e.g.
+ * `run 1 · spot reclaim · c6a.4xlarge us-east-1b · spot · 11m · ~$0.06`. Its start can be missing
+ * (AWS reported only its end): then no time is given, and `start not reported` says why. A run that
+ * has not ended says `running`.
+ */
+export function executionLabel(x: JobExecution): string {
+  const parts = [`run ${x.ordinal}`];
+  const lost = interruptionLabel(x);
+  if (lost) parts.push(lost);
+  else if (!x.ended) parts.push('running');
+  if (x.exit_code != null) parts.push(`exit ${x.exit_code}`);
+  const host = hostLabel(x.host);
+  if (host) parts.push(host);
+  const capacity = capacityLabel(x.host);
+  if (capacity) parts.push(capacity);
+  if (x.started_at != null) parts.push(fmtWallTime(x.started_at, x.stopped_at));
+  else if (x.ended) parts.push('start not reported');
+  if (x.cost) parts.push(jobCostText(x.cost.usd));
+  return parts.join(' · ');
+}
+
+/**
+ * The run's interruptions as one line, as `biffix runs show` words them:
+ * `3 executions lost (2 spot reclaims, 1 host lost), 26 min lost`. No time is given when none is
+ * known (AWS reported no start for any of them). Undefined when the run lost none.
+ */
+export function interruptionsLine(lost?: RunInterruptions | null): string | undefined {
+  if (!lost || lost.lost_executions <= 0) return undefined;
+  const hosts = Math.max(0, lost.lost_executions - lost.spot_reclaims);
+  const why = [
+    lost.spot_reclaims > 0 ? plural(lost.spot_reclaims, 'spot reclaim') : null,
+    hosts > 0 ? plural(hosts, 'host lost', 'hosts lost') : null,
+  ].filter(Boolean);
+  const time =
+    lost.lost_seconds <= 0
+      ? ''
+      : lost.lost_seconds < 60
+        ? ', under a minute lost'
+        : `, ${Math.round(lost.lost_seconds / 60)} min lost`;
+  return `${plural(lost.lost_executions, 'execution')} lost${why.length ? ` (${why.join(', ')})` : ''}${time}`;
 }
 
 /** A human description of a cost estimate's price basis (`JobCost.price_source`). */
@@ -125,6 +229,8 @@ export function priceSourceLabel(source: string): string {
       return 'spot, priced at on-demand (history unavailable; an upper bound)';
     case 'unknown_at_on_demand':
       return 'capacity type unknown, priced at on-demand';
+    case 'mixed':
+      return 'mixed (a job AWS Batch ran on hosts priced differently)';
     default:
       return source;
   }

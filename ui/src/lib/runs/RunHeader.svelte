@@ -7,7 +7,7 @@
   import { deploy, loadDeploy } from '#lib/state/deploy.svelte.js';
   import { isLiveRun } from '#lib/runs/runState.js';
   import StatusPill from '#lib/runs/StatusPill.svelte';
-  import { capacityLabel, hostLabel } from '#lib/runs/attempts.js';
+  import { capacityLabel, hostLabel, interruptionsLine } from '#lib/runs/attempts.js';
   import { costBasis } from '#lib/runs/runFacts.js';
   import { runVersionHref, runVersionLabel } from '#lib/runs/runVersion.js';
   import { imageLabel, isBuilt, shortDigest } from '#lib/workflows/readiness.js';
@@ -34,6 +34,8 @@
   const coordinatorHost = $derived(hostLabel(run.coordinator_host));
   const coordinatorCapacity = $derived(capacityLabel(run.coordinator_host));
   const basis = $derived(costBasis(run.cost));
+  // Executions that lost their host (spot reclaims, lost hosts).
+  const interruptions = $derived(interruptionsLine(run.interruptions));
   // A run waiting for its submit-time images to be imported (and given the engine runtime): why it
   // has not launched yet, and each image's progress.
   const preparing = $derived(run.preparing ?? null);
@@ -145,6 +147,16 @@
         {#if coordinatorHost}<span class="instance">{coordinatorHost}</span>{/if}
         {#if coordinatorCapacity}<span class="capacity">{coordinatorCapacity}</span>{/if}
       </span>
+    </div>
+  {/if}
+  {#if interruptions}
+    <div class="meta-item">
+      <span class="meta-label">Interruptions</span>
+      <span
+        class="meta-value interruptions"
+        title="Runs that lost their host (a spot reclaim or a lost host); their time is in the cost once priced"
+        >{interruptions}</span
+      >
     </div>
   {/if}
   {#if run.cost}

@@ -21,6 +21,14 @@
         Without retries
       </dt>
       <dd>{fmtUsd(run.cost.winning_usd)}</dd>
+      {#if (run.cost.lost_usd ?? 0) > 0}
+        <dt
+          title="What runs that lost their host (a spot reclaim or a lost host) cost, as priced so far"
+        >
+          Lost with a host
+        </dt>
+        <dd>{fmtUsd(run.cost.lost_usd)}</dd>
+      {/if}
       <dt>Coordinator</dt>
       <dd>{fmtUsd(run.cost.coordinator_usd)}</dd>
       <dt>Compute / root volume</dt>
