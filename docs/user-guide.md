@@ -916,8 +916,8 @@ price, and the estimate leaves its time out. `biffix runs show` says how many ex
 once a job of the run is priced or pending, and the run's cost panel once a job is priced (in the
 API, `cost.start_unknown_executions`, on the run's cost); a run with neither says nothing of them.
 The count leaves out an execution whose container never started (it had no run time), one that
-already has a cost line, and one of a job priced as one line over its whole span whose start is
-known (that line covers it). If AWS reports the start later, the execution stops being counted and
-can be priced on a later reconcile tick. The **Usage** page (Expert view) sums estimated cost over a
-period, grouped by month, workflow, submitter, instance type or project, and exports CSV. These are
-estimates; your AWS bill is the authority.
+already has a cost line, and one of a job priced as one line over its whole span, while that job
+has its line or is pending (the line covers it). If AWS reports the start later, the execution stops being
+counted and can be priced on a later reconcile tick. The **Usage** page (Expert view) sums estimated
+cost over a period, grouped by month, workflow, submitter, instance type or project, and exports
+CSV. These are estimates; your AWS bill is the authority.

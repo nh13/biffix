@@ -6301,7 +6301,7 @@
           "start_unknown_executions": {
             "type": "integer",
             "format": "int64",
-            "description": "Executions the estimate leaves out because AWS has not reported when they started (for\nexample, a job first described after it had finished): each ended with no start, so it has\nno run time to price. One whose start arrives later is no longer counted, and can be priced\non a later reconcile tick. Not counted: an execution whose container never started (it had\nno run time), one that already has a cost line, and one of a job priced as one line over its\nwhole span whose start is known, which covers it. Omitted at 0."
+            "description": "Executions the estimate leaves out because AWS has not reported when they started (for\nexample, a job first described after it had finished): each ended with no start, so it has\nno run time to price. One whose start arrives later is no longer counted, and can be priced\non a later reconcile tick. Not counted: an execution whose container never started (it had\nno run time), one that already has a cost line, and one of a job priced as one line over its\nwhole span, while that job has its line or is pending, as the line covers it. Omitted at 0."
           },
           "winning_usd": {
             "type": "number",
