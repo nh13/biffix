@@ -6503,7 +6503,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "The profiles the run itself requested beyond its version's defaults, so a re-run can ask\nfor the same. `None` when the run's submit record could not be read (or the run has not\nlaunched); `[]` for a run that requested none."
+                "description": "The profiles the run itself requested beyond its version's defaults (in the order\nrequested, repeats dropped), so a re-run can ask for the same. `None` when the run's\nsubmit record could not be read (or the run has not launched); `[]` for a run that\nrequested none."
               },
               "resumable": {
                 "type": "boolean",
@@ -7206,6 +7206,16 @@
           "params": {
             "description": "Parameter values keyed by FormSchema field name: a JSON object (`null` means none given)."
           },
+          "profiles": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Requested Nextflow profiles, added after the version's default profiles (in the order\ngiven, repeats dropped). Each must be one of the version's default or allowed profiles;\na version that declares no profiles, or a Snakemake version, refuses any. Names are\ntrimmed and empty ones dropped. Absent or empty ⇒ the version's defaults only."
+          },
           "reference": {
             "type": [
               "string",
@@ -7806,6 +7816,16 @@
               "null"
             ],
             "description": "Absent while the run is preparing images."
+          },
+          "requested_profiles": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The Nextflow profiles the run requested beyond its version's defaults, as recorded (in the\norder requested, repeats dropped; `[]` for none), so a client can tell they were applied.\nPresent for a version that declares profiles; absent for any other, and from a backend\nthat predates per-run profiles (which ignores `profiles` in the request)."
           },
           "run_id": {
             "type": "string"

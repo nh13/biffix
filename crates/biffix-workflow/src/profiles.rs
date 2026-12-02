@@ -134,6 +134,10 @@ pub enum ProfileError {
     },
     #[error("profile `{name}` is not one this version allows{}", allowed_note(.allowed))]
     NotAllowed { name: String, allowed: Vec<String> },
+    #[error("profiles are Nextflow-only")]
+    RunNeedsNextflow,
+    #[error("this version declares no profiles")]
+    NoneDeclared,
 }
 
 /// What to do about a form prefill for a param `profile` provides ([`ProfileError::PrefilledProvided`];
@@ -329,6 +333,43 @@ pub fn effective(p: &FormProfiles, requested: &[String]) -> Result<Vec<String>, 
         });
     }
     Ok(dedup(p.default.iter().chain(requested)))
+}
+
+/// A run's Nextflow profiles, as [`run_profiles`] resolves them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunProfiles {
+    /// The names the run requested beyond the defaults, in the order given, repeats dropped (a
+    /// default requested explicitly is kept).
+    pub requested: Vec<String>,
+    /// The version's defaults, then the requested names, repeats dropped ([`effective`]); empty
+    /// for a version without profiles.
+    pub effective: Vec<String>,
+}
+
+/// The one rule for the profiles a run of a version of `engine` whose form records `form` applies
+/// when it requests `requested` (as given: each name is trimmed, blanks dropped, so none left is
+/// none requested), shared by the CLI's pre-check and the server: any name is refused on a
+/// Snakemake version ([`ProfileError::RunNeedsNextflow`]) or one that declares no profiles
+/// ([`ProfileError::NoneDeclared`]), and a name outside the
+/// defaults and allowed ones as [`effective`] refuses it. Callers prefix `profiles: `.
+pub fn run_profiles(
+    engine: Engine,
+    form: Option<&FormProfiles>,
+    requested: &[String],
+) -> Result<RunProfiles, ProfileError> {
+    let trimmed: Vec<String> =
+        requested.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+    let requested = dedup(&trimmed);
+    if requested.is_empty() {
+        let effective = form.map(|p| dedup(&p.default)).unwrap_or_default();
+        return Ok(RunProfiles { requested, effective });
+    }
+    if engine != Engine::Nextflow {
+        return Err(ProfileError::RunNeedsNextflow);
+    }
+    let p = form.ok_or(ProfileError::NoneDeclared)?;
+    let effective = effective(p, &requested)?;
+    Ok(RunProfiles { requested, effective })
 }
 
 #[cfg(test)]
@@ -637,6 +678,53 @@ mod tests {
                 && !msg.contains("set the value in a default profile"),
             "{msg}"
         );
+    }
+
+    #[test]
+    fn run_profiles_resolves_and_dedups() {
+        let p = form(&["biffix"], &["ultra-speed", "test"]);
+        let got =
+            run_profiles(Engine::Nextflow, Some(&p), &names(&["test", "biffix", "test"])).unwrap();
+        assert_eq!(
+            got,
+            RunProfiles {
+                requested: names(&["test", "biffix"]),
+                effective: names(&["biffix", "test"])
+            }
+        );
+        // The requested order is kept.
+        let got =
+            run_profiles(Engine::Nextflow, Some(&p), &names(&["test", "ultra-speed"])).unwrap();
+        assert_eq!(got.effective, names(&["biffix", "test", "ultra-speed"]));
+        // None requested: the defaults, on any version.
+        assert_eq!(
+            run_profiles(Engine::Nextflow, Some(&p), &[]).unwrap(),
+            RunProfiles { requested: vec![], effective: names(&["biffix"]) }
+        );
+        assert_eq!(run_profiles(Engine::Snakemake, None, &[]).unwrap(), RunProfiles::default());
+        // Names are trimmed and blanks dropped; only blanks is none requested, on any version.
+        assert_eq!(
+            run_profiles(Engine::Nextflow, Some(&p), &names(&[" test", "", "test ", " "])).unwrap(),
+            RunProfiles { requested: names(&["test"]), effective: names(&["biffix", "test"]) }
+        );
+        assert_eq!(
+            run_profiles(Engine::Snakemake, None, &names(&[" ", ""])).unwrap(),
+            RunProfiles::default()
+        );
+        assert_eq!(run_profiles(Engine::Nextflow, None, &[]).unwrap(), RunProfiles::default());
+    }
+
+    #[test]
+    fn run_profiles_refuses() {
+        let p = form(&["biffix"], &["test"]);
+        let err = run_profiles(Engine::Snakemake, None, &names(&["test"])).unwrap_err();
+        assert_eq!(err, ProfileError::RunNeedsNextflow);
+        assert_eq!(err.to_string(), "profiles are Nextflow-only");
+        let err = run_profiles(Engine::Nextflow, None, &names(&["test"])).unwrap_err();
+        assert_eq!(err, ProfileError::NoneDeclared);
+        assert_eq!(err.to_string(), "this version declares no profiles");
+        let err = run_profiles(Engine::Nextflow, Some(&p), &names(&["gpu"])).unwrap_err();
+        assert!(matches!(err, ProfileError::NotAllowed { ref name, .. } if name == "gpu"), "{err}");
     }
 
     #[test]

@@ -36,7 +36,7 @@ use crate::AppState;
 use biffix_workflow::engines::Engine;
 use biffix_workflow::formschema::FormSchema;
 use biffix_workflow::validate::{
-    coerce_params, default_nextflow_outdir, prune_inactive, validate_params, Pruned,
+    coerce_params, default_nextflow_outdir, prune_inactive, validate_params_provided, Pruned,
 };
 
 /// The largest submit-time retry count accepted.
@@ -106,6 +106,18 @@ pub(crate) async fn submit_run(
     let checked = check_request(state, &target, &mut req).await?;
     let form = <FormSchema as serde::Deserialize>::deserialize(&target.rec.version.form_schema)
         .map_err(|e| ServiceError::Internal(format!("stored form_schema invalid: {e}")))?;
+    // The run's Nextflow profiles, by the rule the CLI's pre-check shares: names trimmed, blanks
+    // and repeats dropped; refused (400) on a Snakemake version or one that declares no profiles,
+    // or for a name not among its default or allowed ones.
+    let profiles = biffix_workflow::profiles::run_profiles(
+        target.rec.version.engine,
+        form.profiles.as_ref(),
+        &req.profiles.take().unwrap_or_default(),
+    )
+    .map_err(|e| bad(format!("profiles: {e}")))?;
+    let provided =
+        form.profiles.as_ref().map(|p| p.provided(&profiles.effective)).unwrap_or_default();
+    drop_null_provided(&mut req.params, &provided);
     // A single-job run's queue-class and whole-host size, before anything else reads AWS for it.
     let selected_single_job = match &req.single_job {
         None => None,
@@ -147,9 +159,16 @@ pub(crate) async fn submit_run(
         ));
     }
 
-    let filled =
-        fill_params(state, &target, &form, &run_id, effective_output_prefix.as_deref(), &mut req)
-            .await?;
+    let filled = fill_params(
+        state,
+        &target,
+        &form,
+        &run_id,
+        effective_output_prefix.as_deref(),
+        (&profiles.effective, &provided),
+        &mut req,
+    )
+    .await?;
     let inputs = check_run_inputs(state, &target, &form, &req.params, &filled).await?;
 
     let worker = single_job_architecture.and_then(|_| {
@@ -225,12 +244,6 @@ pub(crate) async fn submit_run(
         };
         (spec != biffix_core::event::SampleSpec::default()).then_some(spec)
     };
-    // The run's Nextflow profiles: the version's defaults (a submit requests no others yet).
-    let profiles = match &form.profiles {
-        None => Vec::new(),
-        Some(p) => biffix_workflow::profiles::effective(p, &[])
-            .map_err(|e| ServiceError::Invalid(format!("profiles: {e}")))?,
-    };
     let input_tables = write_samplesheets(state, filled.tables).await?;
 
     let mut plan = LaunchPlan {
@@ -261,7 +274,8 @@ pub(crate) async fn submit_run(
         attempted_queues: Vec::new(),
         launch_uncertain_at_micros: None,
         launch_answer_lost_at_micros: None,
-        profiles,
+        profiles: profiles.effective,
+        requested_profiles: profiles.requested,
     };
     plan.version = plan.format_version();
 
@@ -291,6 +305,7 @@ pub(crate) async fn submit_run(
                 state: biffix_core::state::RunState::Submitted.as_str().to_string(),
                 coordinator_job_id: Some(outcome.coordinator_job_id.into()),
                 assumed_role_arn: Some(outcome.assumed_role_arn),
+                requested_profiles: None,
             },
             // Whether Batch created the coordinator is unknown, so it is not launched again now:
             // the run is parked, and the launch sweep stops any coordinator this launch started
@@ -322,6 +337,11 @@ pub(crate) async fn submit_run(
             }
             Err(e) => return Err(e.into()),
         }
+    };
+    // What the run requested, as its anchor records it, for a version with profiles.
+    let submitted = SubmittedRun {
+        requested_profiles: form.profiles.as_ref().map(|_| plan.requested_profiles.clone()),
+        ..submitted
     };
     read_and_dismiss_tried_again(state, &plan.actor, &prior.tried_again).await;
     Ok(submitted)
@@ -373,6 +393,16 @@ struct CheckedRequest {
     explicit_prefix: Option<String>,
     /// The images given at submit, parsed.
     submit_refs: Vec<(String, biffix_workflow::images::ImageRef)>,
+}
+
+/// Drop from `params` (an object) every `null` for a param one of the run's profiles sets
+/// (`provided`): Nextflow reads a `null` in `-params-file` as a value, over the profile's, so the
+/// run would get none where validation counted the profile's as given. A `null` for any other
+/// param is left as it is. Done before the launch plan is built, so a parked plan never holds it.
+fn drop_null_provided(params: &mut serde_json::Value, provided: &BTreeSet<String>) {
+    if let Some(obj) = params.as_object_mut() {
+        obj.retain(|name, v| !(v.is_null() && provided.contains(name)));
+    }
 }
 
 /// The request's own checks, before any AWS call: a malformed request is a cheap 400. Trims the
@@ -632,6 +662,8 @@ async fn fill_params(
     form: &FormSchema,
     run_id: &RunId,
     effective_output_prefix: Option<&str>,
+    // The run's effective profiles, and the params they set (`FormProfiles::provided`).
+    (profiles, provided): (&[String], &BTreeSet<String>),
     req: &mut RunSubmitRequest,
 ) -> Result<FilledParams, ServiceError> {
     let bad = ServiceError::Invalid;
@@ -699,7 +731,9 @@ async fn fill_params(
         });
     }
     let tables = plan_tables(form, req_tables, &project.bucket, run_id)?;
-    let errors = validate_params(&form.fields, &req.params);
+    // A required param the run's profiles set may be left out; one they clear needs a value.
+    let cleared = form.profiles.as_ref().map(|p| p.cleared(profiles)).unwrap_or_default();
+    let errors = validate_params_provided(&form.fields, &req.params, provided, &cleared);
     if !errors.is_empty() {
         return Err(SubmitError::Validation(errors).into());
     }

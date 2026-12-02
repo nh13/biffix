@@ -1360,7 +1360,7 @@
           ]
         },
         "requested_profiles": {
-          "description": "The profiles the run itself requested, beyond the version's defaults (`[]` for none), so a\nre-run asks for the same. Optional + additive: `None` exactly when `profiles` is.",
+          "description": "The profiles the run itself requested, beyond the version's defaults (in the order\nrequested, repeats dropped; `[]` for none), so a re-run asks for the same. Optional +\nadditive: `None` exactly when `profiles` is.",
           "type": [
             "array",
             "null"

@@ -1318,6 +1318,37 @@ describe('the mock API', () => {
     expect(await run('aabbccddeeff:v1')).toMatchObject({ profiles: [], requested_profiles: [] });
   });
 
+  it('records the profiles a run requests and refuses ones its version does not allow', async () => {
+    const launched = obj(
+      await call('POST', '/runs', {
+        workflow_version_id: '112233445566:v2',
+        params: {},
+        profiles: [' biffix', ''],
+      }),
+    );
+    expect(obj(await call('GET', `/runs/${launched.run_id}`))).toMatchObject({
+      profiles: ['biffix'],
+      requested_profiles: ['biffix'],
+    });
+    const refusals: [string, string[], string][] = [
+      [
+        '112233445566:v2',
+        ['test'],
+        'profiles: profile `test` is not one this version allows (it allows: biffix)',
+      ],
+      ['aabbccddeeff:v1', ['test'], 'profiles: this version declares no profiles'],
+      ['7a8b9c0d1e2f:dev1', ['test'], 'profiles: profiles are Nextflow-only'],
+    ];
+    for (const [version, profiles, message] of refusals) {
+      const bad = await call('POST', '/runs', {
+        workflow_version_id: version,
+        params: {},
+        profiles,
+      });
+      expect([bad.status, bad.text], version).toEqual([400, message]);
+    }
+  });
+
   it("launches a run from its version and request, never another run's facts", async () => {
     const launched = obj(
       await call('POST', '/runs', { workflow_version_id: 'aabbccddeeff:v1', params: {} }),

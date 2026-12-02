@@ -232,8 +232,9 @@ pub struct RunSubmitted {
     /// without profiles, and on anchors from before profiles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profiles: Option<Vec<String>>,
-    /// The profiles the run itself requested, beyond the version's defaults (`[]` for none), so a
-    /// re-run asks for the same. Optional + additive: `None` exactly when `profiles` is.
+    /// The profiles the run itself requested, beyond the version's defaults (in the order
+    /// requested, repeats dropped; `[]` for none), so a re-run asks for the same. Optional +
+    /// additive: `None` exactly when `profiles` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_profiles: Option<Vec<String>>,
 }

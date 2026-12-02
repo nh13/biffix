@@ -223,6 +223,7 @@ pub async fn submit(session: &mut Session, opts: SubmitOpts) -> CliResult<()> {
         retention: opts.retention,
         images: (!images.is_empty()).then_some(images),
         single_job: opts.single_job,
+        profiles: None,
     };
     let resp = client.submit_run(&req).await?;
 

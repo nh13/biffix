@@ -2899,9 +2899,10 @@ export interface components {
       provenance?: components['schemas']['RunProvenance'] | null;
       reference_bundle?: components['schemas']['ReferenceUse'] | null;
       /**
-       * @description The profiles the run itself requested beyond its version's defaults, so a re-run can ask
-       *     for the same. `None` when the run's submit record could not be read (or the run has not
-       *     launched); `[]` for a run that requested none.
+       * @description The profiles the run itself requested beyond its version's defaults (in the order
+       *     requested, repeats dropped), so a re-run can ask for the same. `None` when the run's
+       *     submit record could not be read (or the run has not launched); `[]` for a run that
+       *     requested none.
        */
       requested_profiles?: string[] | null;
       /**
@@ -3319,6 +3320,13 @@ export interface components {
       /** @description Parameter values keyed by FormSchema field name: a JSON object (`null` means none given). */
       params: unknown;
       /**
+       * @description Requested Nextflow profiles, added after the version's default profiles (in the order
+       *     given, repeats dropped). Each must be one of the version's default or allowed profiles;
+       *     a version that declares no profiles, or a Snakemake version, refuses any. Names are
+       *     trimmed and empty ones dropped. Absent or empty ⇒ the version's defaults only.
+       */
+      profiles?: string[] | null;
+      /**
        * @description A reference bundle id, for a version whose form has a reference dropdown. biffix fills the
        *     form's reference params from the bundle (replacing any value given for them in `params`) and
        *     refuses a bundle lacking a key the form requires.
@@ -3655,6 +3663,13 @@ export interface components {
       assumed_role_arn?: string | null;
       /** @description Absent while the run is preparing images. */
       coordinator_job_id?: string | null;
+      /**
+       * @description The Nextflow profiles the run requested beyond its version's defaults, as recorded (in the
+       *     order requested, repeats dropped; `[]` for none), so a client can tell they were applied.
+       *     Present for a version that declares profiles; absent for any other, and from a backend
+       *     that predates per-run profiles (which ignores `profiles` in the request).
+       */
+      requested_profiles?: string[] | null;
       run_id: string;
       /** @description `submitted` (launched now) or `preparing_images` (waiting for its submit-time images). */
       state: string;

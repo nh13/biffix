@@ -603,6 +603,10 @@ function checkLaunch(request, version) {
   const runName = (request.run_name ?? '').trim() || null;
   if (runName && [...runName].length > MAX_RUN_NAME_CHARS)
     return bad(`run_name must be at most ${MAX_RUN_NAME_CHARS} characters`);
+  // Requested profiles: trimmed, blanks dropped; none left is none requested.
+  const requestedProfiles = (request.profiles ?? []).map((n) => n.trim()).filter(Boolean);
+  if (requestedProfiles.length && version.engine !== 'nextflow')
+    return bad('profiles: profiles are Nextflow-only');
   // Trimmed, blank as none, as submit records it.
   const experiment = (request.experiment ?? '').trim() || null;
   if (experiment) {
@@ -614,6 +618,8 @@ function checkLaunch(request, version) {
   const params = request.params ?? {};
   if (typeof params !== 'object' || Array.isArray(params))
     return bad('params must be a JSON object');
+  const profiles = effectiveProfiles(version.form_schema?.profiles, requestedProfiles);
+  if (typeof profiles === 'string') return bad(profiles);
   let singleJob = null;
   if (request.single_job != null) {
     singleJob = resolveSingleJob(
@@ -644,7 +650,33 @@ function checkLaunch(request, version) {
     bundle = REFERENCES.find((b) => b.id === request.reference);
     if (!bundle) return bad(`unknown reference bundle ${request.reference}`);
   }
-  return { runName, experiment, params, prior, retryOf, bundle, fill: refs?.fill ?? {}, singleJob };
+  return {
+    runName,
+    experiment,
+    params,
+    prior,
+    retryOf,
+    bundle,
+    fill: refs?.fill ?? {},
+    singleJob,
+    profiles,
+    requestedProfiles,
+  };
+}
+
+/**
+ * submit/request.rs `run_profiles`: the version's defaults, then the requested names in order,
+ * repeats dropped; a refusal message for a version without profiles or a name it does not allow.
+ */
+function effectiveProfiles(declared, requested) {
+  if (!declared) return requested.length ? 'profiles: this version declares no profiles' : [];
+  const allowed = [...new Set([...(declared.default ?? []), ...(declared.allowed ?? [])])];
+  const refused = requested.find((n) => !allowed.includes(n));
+  if (refused) {
+    const note = allowed.length ? ` (it allows: ${allowed.join(', ')})` : ' (it allows none)';
+    return `profiles: profile \`${refused}\` is not one this version allows${note}`;
+  }
+  return [...new Set([...(declared.default ?? []), ...requested])];
 }
 // Where a launch's input tables are written: under the run's per-run prefix in its project bucket.
 const tableUri = (project, runId, p) =>
@@ -673,7 +705,18 @@ function launch(request, send) {
   request = { ...request, single_job: singleJobRead.value };
   const checked = checkLaunch(request, version);
   if (checked.status) return send(checked.status, checked.message);
-  const { runName, experiment, params, prior, retryOf, bundle, fill, singleJob } = checked;
+  const {
+    runName,
+    experiment,
+    params,
+    prior,
+    retryOf,
+    bundle,
+    fill,
+    singleJob,
+    profiles,
+    requestedProfiles,
+  } = checked;
   const run_id = `run_mock${String(RUNS.length).padStart(4, '0')}`;
   // Submit-time images wait in `preparing_images` (the mock never finishes preparing them).
   // Each spelling once, as given; one without a digest is "pinned" to a fake one.
@@ -712,14 +755,9 @@ function launch(request, send) {
     engine_session_id: prior?.engine_session_id,
     resumed_from: prior?.run_id,
     single_job: singleJob ?? undefined,
-    // As the backend's anchor: the version's defaults (no run requests any yet), `[]` for a
-    // version without profiles; unknown until the run launches.
-    ...(preparing
-      ? {}
-      : {
-          profiles: [...(version.form_schema?.profiles?.default ?? [])],
-          requested_profiles: [],
-        }),
+    // As the backend's anchor: the version's defaults then the requested names, and what was
+    // requested; `[]` for a version without profiles; unknown until the run launches.
+    ...(preparing ? {} : { profiles, requested_profiles: requestedProfiles }),
     retention: request.retention,
     experiment_id: experiment ?? undefined,
     // Provenance comes from the launch record: none until the run launches (the mock launches
@@ -760,12 +798,20 @@ function launch(request, send) {
       readRun(tried);
       dismissRuns([tried]);
     }
-  // 202 whether it launched or is preparing its images, as the server answers.
+  // 202 whether it launched or is preparing its images, as the server answers; a version with
+  // profiles echoes what the run requested, as recorded.
+  const echo = version.form_schema?.profiles ? { requested_profiles: requestedProfiles } : {};
   send(
     202,
     preparing
-      ? { run_id, state }
-      : { run_id, state, coordinator_job_id: run.coordinator_job_id, assumed_role_arn: 'arn:mock' },
+      ? { run_id, state, ...echo }
+      : {
+          run_id,
+          state,
+          coordinator_job_id: run.coordinator_job_id,
+          assumed_role_arn: 'arn:mock',
+          ...echo,
+        },
   );
 }
 

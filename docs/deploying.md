@@ -388,11 +388,11 @@ run on unattended. Before rolling back:
 
 A rollback whose second listing finds no coordinator to stop needs nothing more.
 
-A run that applies Nextflow profiles (any run of a version with `default` profiles) and is still
-preparing images is parked as launch request format 3, which a release without profiles does not
-know, so that release's sweep leaves it parked rather than launch it without its profiles: it
-launches once the deploy is restored, or fails when it has waited 6 hours. A run that applies none,
-such as one of a version that only allows profiles, keeps its earlier format.
+A run that applies Nextflow profiles (its version's `default` profiles, or ones it requested) and
+is still preparing images is parked as launch request format 3, which a release without profiles
+does not know, so that release's sweep leaves it parked rather than launch it without its profiles:
+it launches once the deploy is restored, or fails when it has waited 6 hours. A run that applies
+none keeps its earlier format.
 
 A release that replaces the event store (for example, one that changes the database's encryption
 key) cannot be applied in place. CloudFormation fails safely and rolls back the persistence stack,

@@ -411,7 +411,7 @@ async fn a_nextflow_outdir_the_form_hides_is_never_filled_back_in() {
     assert_eq!(anchor.dropped_inactive, Some(vec!["outdir".to_string()]));
 }
 
-/// A run of a version with profiles applies its defaults (no run requests any yet): recorded on
+/// A run of a version with profiles that requests none applies its defaults: recorded on
 /// the anchor and sent to the coordinator. A version without records neither.
 #[tokio::test]
 async fn submit_records_default_profiles() {
@@ -428,16 +428,215 @@ async fn submit_records_default_profiles() {
             "params": {"reads": "s3://b/in.fastq", "outdir": "s3://b/out/"},
         });
         let res = app.oneshot(post("/runs", Some("operators"), &body)).await.unwrap();
-        assert_eq!(res.status(), StatusCode::ACCEPTED, "{}", text_body(res).await);
+        let status = res.status();
+        let text = text_body(res).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+        let resp: Value = serde_json::from_str(&text).unwrap();
         let anchor = recorded_anchor(&events);
         let launched = cloud.launched.lock().unwrap()[0].clone();
         if profiles.is_some() {
             assert_eq!(anchor.profiles, Some(vec!["biffix".to_string()]));
             assert_eq!(anchor.requested_profiles, Some(vec![]));
             assert_eq!(launched.profiles, vec!["biffix".to_string()]);
+            assert_eq!(resp["requested_profiles"], json!([]));
         } else {
             assert_eq!((anchor.profiles, anchor.requested_profiles), (None, None));
             assert!(launched.profiles.is_empty());
+            assert!(resp.get("requested_profiles").is_none(), "{resp}");
         }
     }
+}
+
+/// Register a Nextflow version whose form has `profiles` and submit `extra` over a run of it
+/// (params `reads` and `outdir`, unless `extra` replaces them): the status, body text, and what
+/// reached the cloud/event log.
+async fn submit_with_profiles(
+    profiles: Option<Value>,
+    extra: Value,
+) -> (StatusCode, String, Arc<FakeCloud>, Arc<MemEventSink>) {
+    let mut register = nextflow_register_body();
+    if let Some(p) = profiles {
+        register["form_schema"]["profiles"] = p;
+    }
+    let mut submit = json!({
+        "workflow_version_id": "abc:hash:0",
+        "params": {"reads": "s3://b/in.fastq", "outdir": "s3://b/out/"},
+    });
+    submit.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    resume_submit(None, register, submit, "operators").await
+}
+
+fn biffix_profiles() -> Value {
+    json!({"default": ["biffix"], "allowed": ["ultra-speed", "test"]})
+}
+
+/// The profiles a run requests follow the version's defaults on the anchor and to the
+/// coordinator; the anchor also records what was asked for (names trimmed, blanks and repeats
+/// dropped, in the order given).
+#[tokio::test]
+async fn submit_records_requested_profiles() {
+    let (status, body, cloud, events) = submit_with_profiles(
+        Some(biffix_profiles()),
+        json!({"profiles": [" ultra-speed", "", "test", "biffix", "test ", "ultra-speed"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let anchor = recorded_anchor(&events);
+    let effective: Vec<String> =
+        ["biffix", "ultra-speed", "test"].iter().map(ToString::to_string).collect();
+    assert_eq!(anchor.profiles, Some(effective.clone()));
+    assert_eq!(
+        anchor.requested_profiles,
+        Some(["ultra-speed", "test", "biffix"].iter().map(ToString::to_string).collect())
+    );
+    assert_eq!(cloud.launched.lock().unwrap()[0].profiles, effective);
+    // The response echoes what was recorded, so a client can tell the backend applied them.
+    let resp: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(resp["requested_profiles"], json!(["ultra-speed", "test", "biffix"]));
+}
+
+/// A name outside the version's default and allowed profiles is refused before any launch.
+#[tokio::test]
+async fn submit_refuses_unallowed_profile() {
+    let (status, body, cloud, _) =
+        submit_with_profiles(Some(biffix_profiles()), json!({"profiles": ["gpu"]})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("profiles: profile `gpu` is not one this version allows"), "{body}");
+    assert!(cloud.launched.lock().unwrap().is_empty());
+}
+
+/// A version that declares no profiles refuses a request for any, and a Snakemake version
+/// refuses one as Nextflow-only; an empty request is accepted as none.
+#[tokio::test]
+async fn submit_profiles_on_version_without_profiles() {
+    let (status, body, cloud, _) = submit_with_profiles(None, json!({"profiles": ["test"]})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("profiles: this version declares no profiles"), "{body}");
+    assert!(cloud.launched.lock().unwrap().is_empty());
+
+    let (status, body, _, events) =
+        submit_with_profiles(None, json!({"profiles": [" ", ""]})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let anchor = recorded_anchor(&events);
+    assert_eq!((anchor.profiles, anchor.requested_profiles), (None, None));
+    // A version without profiles echoes none.
+    let resp: Value = serde_json::from_str(&body).unwrap();
+    assert!(resp.get("requested_profiles").is_none(), "{resp}");
+
+    let submit = json!({
+        "workflow_version_id": "abc:hash:0",
+        "params": {"reads": "s3://b/in.fastq", "outdir": "s3://b/out/"},
+        "profiles": ["test"],
+    });
+    let (status, body, _, _) = resume_submit(None, register_body(), submit, "operators").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("profiles: profiles are Nextflow-only"), "{body}");
+}
+
+/// A required param a requested profile provides may be left out; without that profile it is
+/// still required.
+#[tokio::test]
+async fn test_profile_satisfies_input() {
+    let mut profiles = biffix_profiles();
+    profiles["provides"] = json!({"test": ["reads"]});
+    let params = json!({"params": {"outdir": "s3://b/out/"}});
+    let mut with_test = params.clone();
+    with_test["profiles"] = json!(["ultra-speed", "test"]);
+    let (status, body, _, _) = submit_with_profiles(Some(profiles.clone()), with_test).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+    let mut without = params;
+    without["profiles"] = json!(["ultra-speed"]);
+    let (status, body, cloud, _) = submit_with_profiles(Some(profiles), without).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("reads: required"), "{body}");
+    assert!(cloud.launched.lock().unwrap().is_empty());
+}
+
+/// A required param a default profile provides is still required once a chosen profile clears
+/// it (sets it back to null), even when another chosen profile sets it again: the check is
+/// conservative whatever order Nextflow applies them in.
+#[tokio::test]
+async fn cleared_provided_input_is_required() {
+    let mut profiles = biffix_profiles();
+    profiles["provides"] = json!({"biffix": ["reads"], "ultra-speed": ["reads"]});
+    profiles["clears"] = json!({"test": ["reads"]});
+    let params = json!({"params": {"outdir": "s3://b/out/"}});
+    let mut kept = params.clone();
+    kept["profiles"] = json!(["ultra-speed"]);
+    let (status, body, _, _) = submit_with_profiles(Some(profiles.clone()), kept).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+    for chosen in [json!(["ultra-speed", "test"]), json!(["test", "ultra-speed"]), json!(["test"])]
+    {
+        let mut cleared = params.clone();
+        cleared["profiles"] = chosen.clone();
+        let (status, body, cloud, _) = submit_with_profiles(Some(profiles.clone()), cleared).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{chosen}: {body}");
+        assert!(body.contains("reads: required"), "{chosen}: {body}");
+        assert!(cloud.launched.lock().unwrap().is_empty(), "{chosen}");
+    }
+}
+
+/// A required param with a default that a chosen profile clears needs a value: the run would get
+/// it null, not the default. Given one, the run is accepted; without the clearing profile the
+/// default satisfies it.
+#[tokio::test]
+async fn cleared_defaulted_input_is_required() {
+    let mut register = nextflow_register_body();
+    register["form_schema"]["profiles"] =
+        json!({"default": ["biffix"], "allowed": ["test"], "clears": {"test": ["genome"]}});
+    register["form_schema"]["fields"].as_array_mut().unwrap().push(json!(
+        {"name": "genome", "widget": "text", "required": true, "default": "GRCh38",
+         "is_output": false, "is_secret": false, "is_path_input": false}
+    ));
+    for (genome, profiles, ok) in [
+        (None, json!([]), true),
+        (None, json!(["test"]), false),
+        (Some(json!(null)), json!(["test"]), false),
+        (Some(json!("hg19")), json!(["test"]), true),
+    ] {
+        let mut params = json!({"reads": "s3://b/in.fastq", "outdir": "s3://b/out/"});
+        if let Some(g) = genome.clone() {
+            params["genome"] = g;
+        }
+        let submit =
+            json!({"workflow_version_id": "abc:hash:0", "params": params, "profiles": profiles});
+        let (status, body, cloud, _) =
+            resume_submit(None, register.clone(), submit, "operators").await;
+        let case = format!("{genome:?} {profiles}");
+        if ok {
+            assert_eq!(status, StatusCode::ACCEPTED, "{case}: {body}");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {body}");
+            assert!(body.contains("genome: required"), "{case}: {body}");
+            assert!(cloud.launched.lock().unwrap().is_empty(), "{case}");
+        }
+    }
+}
+
+/// A `null` given for a param a chosen profile sets is dropped before the run is planned:
+/// Nextflow would read it from `-params-file` over the profile's value. A `null` for a param no
+/// chosen profile sets is left as given.
+#[tokio::test]
+async fn null_for_provided_param_is_dropped() {
+    let mut register = nextflow_register_body();
+    register["form_schema"]["profiles"] =
+        json!({"default": ["biffix"], "allowed": ["test"], "provides": {"test": ["reads"]}});
+    register["form_schema"]["fields"].as_array_mut().unwrap().push(json!(
+        {"name": "label", "widget": "text", "required": false,
+         "is_output": false, "is_secret": false, "is_path_input": false}
+    ));
+    let submit = json!({
+        "workflow_version_id": "abc:hash:0",
+        "params": {"reads": null, "label": null, "outdir": "s3://b/out/"},
+        "profiles": ["test"],
+    });
+    let (status, body, cloud, events) = resume_submit(None, register, submit, "operators").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let anchor = recorded_anchor(&events);
+    let params = anchor.params.as_object().unwrap();
+    assert!(!params.contains_key("reads"), "{params:?}");
+    assert_eq!(params.get("label"), Some(&Value::Null), "{params:?}");
+    assert_eq!(cloud.launched.lock().unwrap().len(), 1);
 }
