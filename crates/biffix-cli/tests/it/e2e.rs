@@ -377,6 +377,7 @@ fn submit_opts(version: &str, inline: &[&str]) -> runs::SubmitOpts {
         retention: None,
         images: vec![],
         experiment: runs::ExperimentChoice::Unset,
+        profiles: None,
     }
 }
 

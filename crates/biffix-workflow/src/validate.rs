@@ -345,15 +345,16 @@ fn check_path(field: &FormField, v: &Value) -> Option<String> {
 }
 
 /// Whether `value` (a string given for `field`) is blank where the field needs a value: `field` is
-/// required, has no default, and `value` is empty or whitespace. [`validate_params`] reports it as
-/// `required` and [`input_paths_to_check`] leaves it out.
+/// required, has no default, and `value` is empty or whitespace. [`input_paths_to_check`] leaves it
+/// out (validation, which also knows what the run's profiles clear, reports it as `required`).
 fn is_blank_required(field: &FormField, value: &str) -> bool {
-    needs_value(field) && value.trim().is_empty()
+    needs_value(field, &BTreeSet::new()) && value.trim().is_empty()
 }
 
-/// Whether `field` needs a value from the submitter: it is required and has no default.
-fn needs_value(field: &FormField) -> bool {
-    field.required && field.default.is_none()
+/// Whether `field` needs a value from the submitter: it is required and has no default, or a
+/// default the run's profiles clear (`cleared`), which the run would not get.
+fn needs_value(field: &FormField, cleared: &BTreeSet<String>) -> bool {
+    field.required && (field.default.is_none() || cleared.contains(&field.name))
 }
 
 /// Validate resolved params against the normalized FormSchema fields. Returns all errors (not just
@@ -361,6 +362,21 @@ fn needs_value(field: &FormField) -> bool {
 /// the single normalized field model produced by the registration adapter — means the CLI's
 /// pre-flight check and the server validator reason over identical data.
 pub fn validate_params(fields: &[FormField], params: &Value) -> Vec<ValidationError> {
+    validate_params_provided(fields, params, &BTreeSet::new(), &BTreeSet::new())
+}
+
+/// [`validate_params`] for a run whose effective profiles set the params named in `provided`
+/// ([`FormProfiles::provided`](crate::profiles::FormProfiles::provided)): a required field left
+/// out (or null) is given by its profile, so it is not `required`. A blank string still is: the
+/// submitter cleared the field, and the run would pass the blank over the profile's value. A
+/// required field they clear (`cleared`, [`FormProfiles::cleared`](crate::profiles::FormProfiles::cleared))
+/// needs a value even with a default: the run would get it null.
+pub fn validate_params_provided(
+    fields: &[FormField],
+    params: &Value,
+    provided: &BTreeSet<String>,
+    cleared: &BTreeSet<String>,
+) -> Vec<ValidationError> {
     let Some(obj) = params.as_object() else {
         return vec![ValidationError {
             field: "$".into(),
@@ -373,11 +389,20 @@ pub fn validate_params(fields: &[FormField], params: &Value) -> Vec<ValidationEr
     for field in fields.iter().filter(|f| !inactive.contains(&f.name)) {
         let message = match obj.get(&field.name) {
             // The engine runs an omitted param with its declared default, so a default satisfies
-            // `required`.
-            None | Some(Value::Null) => needs_value(field).then(|| "required".to_string()),
+            // `required`, as does a profile that sets it.
+            None | Some(Value::Null) => (needs_value(field, cleared)
+                && !provided.contains(&field.name))
+            .then(|| "required".to_string()),
             // A blank string gives a required param no value. With a default it is left to the
-            // checks below, like any other value.
-            Some(Value::String(s)) if is_blank_required(field, s) => Some("required".into()),
+            // checks below, like any other value, unless a profile sets the param: then the blank
+            // would replace the profile's value.
+            Some(Value::String(s))
+                if s.trim().is_empty()
+                    && (needs_value(field, cleared)
+                        || (field.required && provided.contains(&field.name))) =>
+            {
+                Some("required".into())
+            }
             Some(v) if is_boolean_choice(field) => {
                 // A boolean accepts a JSON boolean or its string spelling (coerced before launch by
                 // `coerce_params`).
@@ -588,5 +613,87 @@ mod tests {
         let uris: Vec<String> =
             input_paths_to_check(&fields, &params).into_iter().map(|p| p.field).collect();
         assert_eq!(uris, ["panel"]);
+    }
+
+    fn required(name: &str) -> FormField {
+        FormField { required: true, ..field(name, WidgetHint::Text) }
+    }
+
+    #[test]
+    fn provided_param_satisfies_required() {
+        let fields = vec![required("input")];
+        let provided = BTreeSet::from(["input".to_string()]);
+        assert!(
+            validate_params_provided(&fields, &json!({}), &provided, &BTreeSet::new()).is_empty()
+        );
+        assert!(validate_params_provided(
+            &fields,
+            &json!({"input": null}),
+            &provided,
+            &BTreeSet::new()
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn not_provided_still_required() {
+        let fields = vec![required("input"), required("genome")];
+        let provided = BTreeSet::from(["genome".to_string()]);
+        let required_input =
+            vec![ValidationError { field: "input".into(), message: "required".into() }];
+        assert_eq!(
+            validate_params_provided(&fields, &json!({}), &provided, &BTreeSet::new()),
+            required_input
+        );
+        assert_eq!(validate_params(&fields, &json!({"genome": "GRCh38"})), required_input);
+    }
+
+    #[test]
+    fn cleared_required_field_needs_a_value_despite_its_default() {
+        // A chosen profile sets it to null, so the run would not get the default.
+        let fields = vec![FormField { default: Some(json!("GRCh38")), ..required("genome") }];
+        let cleared = BTreeSet::from(["genome".to_string()]);
+        let required_genome =
+            vec![ValidationError { field: "genome".into(), message: "required".into() }];
+        let none = BTreeSet::new();
+        assert_eq!(validate_params_provided(&fields, &json!({}), &none, &cleared), required_genome);
+        assert_eq!(
+            validate_params_provided(&fields, &json!({"genome": null}), &none, &cleared),
+            required_genome
+        );
+        assert_eq!(
+            validate_params_provided(&fields, &json!({"genome": " "}), &none, &cleared),
+            required_genome
+        );
+        assert!(validate_params_provided(&fields, &json!({"genome": "hg19"}), &none, &cleared)
+            .is_empty());
+        // Not cleared: the default satisfies it.
+        assert!(validate_params_provided(&fields, &json!({}), &none, &none).is_empty());
+    }
+
+    #[test]
+    fn explicit_blank_beats_profile_with_a_default() {
+        // A blank sent over a profile's value is no value, whatever the field's default.
+        let fields = vec![FormField { default: Some(json!("GRCh38")), ..required("genome") }];
+        let provided = BTreeSet::from(["genome".to_string()]);
+        let none = BTreeSet::new();
+        assert_eq!(
+            validate_params_provided(&fields, &json!({"genome": " "}), &provided, &none),
+            vec![ValidationError { field: "genome".into(), message: "required".into() }]
+        );
+        assert!(validate_params_provided(&fields, &json!({}), &provided, &none).is_empty());
+        assert!(validate_params_provided(&fields, &json!({"genome": "hg19"}), &provided, &none)
+            .is_empty());
+    }
+
+    #[test]
+    fn explicit_blank_beats_profile() {
+        // A blank value is the submitter clearing the field, which a profile does not undo.
+        let fields = vec![required("input")];
+        let provided = BTreeSet::from(["input".to_string()]);
+        assert_eq!(
+            validate_params_provided(&fields, &json!({"input": ""}), &provided, &BTreeSet::new()),
+            vec![ValidationError { field: "input".into(), message: "required".into() }]
+        );
     }
 }

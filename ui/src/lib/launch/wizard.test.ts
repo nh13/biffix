@@ -319,6 +319,28 @@ describe('the Review step', () => {
     ).toMatchObject({ value: 's3://b/a/, s3://b/b/' });
   });
 
+  it('names the profile that sets an unset sample line, not "not set"', () => {
+    const provided = new Map([
+      ['input', { defaults: [], chosen: ['umi_test'] }],
+      ['reads_dir', { defaults: [], chosen: ['umi_test'] }],
+    ]);
+    expect(
+      reviewSampleLines([sheet, reads], { sheetModes: {}, tables: {}, params: {}, provided }),
+    ).toEqual([
+      expect.objectContaining({ kind: 'rows', name: 'input', setBy: 'profile umi_test' }),
+      expect.objectContaining({ kind: 'value', name: 'reads_dir', setBy: 'profile umi_test' }),
+    ]);
+    // Given its own value or rows, the line shows them.
+    const rows = [{ sample: 'A', fastq_1: 's3://b/a.fq' }];
+    const given = reviewSampleLines([sheet, reads], {
+      sheetModes: {},
+      tables: { input: rows },
+      params: { reads_dir: 's3://b/r/' },
+      provided,
+    });
+    expect(given.map((l) => l.setBy)).toEqual([undefined, undefined]);
+  });
+
   it('shows a samplesheet param without a sheet spec as a sheet file, even in rows mode', () => {
     const bare = field('sheet', { widget: 'samplesheet' });
     const rows = [{ sample: 'A', fastq_1: 's3://b/a.fq' }];
@@ -388,6 +410,29 @@ describe('the Review step', () => {
       reviewRef(withRefs, custom, null, { genome_fasta: 's3://b/g.fa' }, new Set(['annotation']))
         ?.files,
     ).toEqual([{ name: 'genome_fasta', label: 'Genome fasta', value: 's3://b/g.fa' }]);
+  });
+
+  it('names the profile that sets an unset reference file, not "not set"', () => {
+    const provided = new Map([['annotation', { defaults: [], chosen: ['test'] }]]);
+    const files = (params: Record<string, unknown>) =>
+      reviewReference(withRefs, {
+        byName: byName(withRefs),
+        choice: custom,
+        bundle: null,
+        inactive: new Set(),
+        params,
+        provided,
+      })?.files;
+    expect(files({ genome_fasta: 's3://b/g.fa' })).toEqual([
+      { name: 'genome_fasta', label: 'Genome fasta', value: 's3://b/g.fa' },
+      { name: 'annotation', label: 'Annotation', value: null, setBy: 'profile test' },
+    ]);
+    // Given its own value, the file shows it.
+    expect(files({ annotation: 's3://b/a.gtf' })?.[1]).toEqual({
+      name: 'annotation',
+      label: 'Annotation',
+      value: 's3://b/a.gtf',
+    });
   });
 
   it('lists changed options other than the samples, reference params and output folder', () => {

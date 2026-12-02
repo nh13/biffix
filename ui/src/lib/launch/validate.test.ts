@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import cases from '../../../../schemas/validate-cases.json';
 import { inactiveFields, parseDecimal, sharedPattern, validateParams, valueKey } from './validate';
-import type { FormField } from '#lib/workflows/schema.js';
+import { clearedBy, providedBy } from './profiles';
+import type { FormField, FormSchema } from '#lib/workflows/schema.js';
 
 interface Case {
   name: string;
@@ -11,6 +12,10 @@ interface Case {
   errors: [string, string][];
   /** Where the port deliberately reports less (a rule it leaves to the server): what it reports. */
   ui_errors?: [string, string][];
+  /** Params the run's profiles set. */
+  provided?: string[];
+  /** The version's profiles and the run's chosen ones, folded through `providedBy` instead. */
+  profiles?: { form: NonNullable<FormSchema['profiles']>; chosen: string[] };
 }
 
 // The Rust validator's own cases (emitted by `emit_schemas`): the port must agree on every one.
@@ -18,9 +23,18 @@ describe('the UI validator agrees with the Rust validator', () => {
   for (const c of cases as unknown as Case[]) {
     it(c.name, () => {
       expect([...inactiveFields(c.fields, c.params)].sort()).toEqual(c.inactive);
-      expect(validateParams(c.fields, c.params).map((e) => [e.field, e.message])).toEqual(
-        c.ui_errors ?? c.errors,
-      );
+      const schema = c.profiles && {
+        warnings: [],
+        fields: c.fields,
+        profiles: c.profiles.form,
+      };
+      const provided = schema
+        ? new Set(providedBy(schema, c.profiles!.chosen).keys())
+        : new Set(c.provided ?? []);
+      const cleared = schema ? clearedBy(schema, c.profiles!.chosen) : new Set<string>();
+      expect(
+        validateParams(c.fields, c.params, provided, cleared).map((e) => [e.field, e.message]),
+      ).toEqual(c.ui_errors ?? c.errors);
     });
   }
 });
@@ -89,5 +103,13 @@ describe('sharedPattern', () => {
       '^(\\w{1,20}){1,20}$',
     ])
       expect(sharedPattern(p), p).toBe(false);
+  });
+});
+
+describe('validateParams with profile-provided params', () => {
+  const fields: FormField[] = [{ name: 'input', widget: 'text', required: true } as FormField];
+  it('validate accepts provided required', () => {
+    expect(validateParams(fields, {}, new Set(['input']))).toEqual([]);
+    expect(validateParams(fields, {})).toEqual([{ field: 'input', message: 'required' }]);
   });
 });

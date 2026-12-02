@@ -140,7 +140,7 @@ pub async fn register(session: &mut Session, opts: RegisterOpts) -> CliResult<()
     // The source the coordinator gets: the engine is detected from it, the entrypoint must be in
     // it, and the memory check reads it.
     let files = source::shipped_files(root, opts.source_mode, tree.as_ref())?;
-    let (manifest, engine, form_schema) =
+    let (manifest, engine, mut form_schema) =
         prepare_form_shipped(root, opts.manifest.as_deref(), &files)?;
     crate::local::form::warn_form(&form_schema);
     let about_markdown = read_about(root, &manifest, Some(&files))?;
@@ -238,13 +238,29 @@ pub async fn register(session: &mut Session, opts: RegisterOpts) -> CliResult<()
     let workflow_plugins =
         manifest.nextflow_plugins(engine).map_err(|e| CliError::InvalidInput(e.to_string()))?;
     if engine == Engine::Nextflow {
-        crate::local::nf_plugins::check_declared(
+        // With `profiles:`, each set's params too: the names each profile provides.
+        let sets = crate::local::nf_plugins::check_declared(
             root,
             &entrypoint.path,
             &workflow_plugins,
             &engine_version,
             &crate::local::profile_sets::declared_passes(&manifest),
         )?;
+        // The same target `check_declared` evaluated (a bare `main.nf` made `./main.nf`, which
+        // Nextflow resolves from the checkout, not `/`).
+        crate::local::profile_params::fill_provides(
+            root,
+            &crate::local::nf_plugins::nextflow_target(Some(&entrypoint.path)),
+            &mut form_schema,
+            &sets,
+        );
+        if let Some(profiles) = &form_schema.profiles {
+            // Refused here as the server would refuse it: a prefill a profile provides.
+            profiles
+                .validate(engine, &form_schema.fields)
+                .map_err(|e| CliError::InvalidInput(crate::local::form::profiles_refusal(&e)))?;
+        }
+        crate::local::form::warn_show_if_provided(&form_schema);
     }
     // Which queue-class each task runs on: checked here, before anything is staged, as the server
     // checks it again (against the deploy's menu too).
@@ -644,6 +660,7 @@ mod tests {
             default: vec!["biffix".into()],
             allowed: vec!["test".into()],
             provides: [("test".to_string(), vec!["genome".to_string()])].into(),
+            clears: Default::default(),
         };
         let kept = serde_json::json!({
             "fields": [],

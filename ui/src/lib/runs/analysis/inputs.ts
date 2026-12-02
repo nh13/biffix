@@ -12,6 +12,7 @@ import {
   sectionIdOf,
   sectionsOf,
 } from '#lib/launch/form.js';
+import { hasProfiles } from '#lib/launch/profiles.js';
 import type { SheetRow } from '#lib/launch/samplesheet/sheet.js';
 import { asRecord } from '#lib/runs/runFacts.js';
 import type { FormField, FormSchema } from '#lib/workflows/schema.js';
@@ -215,4 +216,25 @@ export function sharesOriginFolder(
   const bare = (p: string | null | undefined) => p?.trim().replace(/\/+$/, '') || null;
   const mine = bare(run.output_prefix);
   return !!run.resumed_from && !!mine && !!origin && bare(origin.output_prefix) === mine;
+}
+
+/**
+ * The profiles the params file's command names for a relaunch of `run` (those it requested beyond
+ * the defaults), and a header note when a version with profiles (`schema`, once loaded) has a run
+ * whose profiles couldn't be read.
+ */
+export function paramsFileProfiles(
+  run: { requested_profiles?: string[] | null },
+  schema: FormSchema | null,
+): { profiles: string[]; notes: string[] } {
+  const profiles = run.requested_profiles ?? [];
+  const unread = run.requested_profiles == null && schema !== null && hasProfiles(schema);
+  return {
+    profiles,
+    notes: unread
+      ? [
+          "The run's profiles couldn't be read; add --engine-profile with any it used to the command.",
+        ]
+      : [],
+  };
 }

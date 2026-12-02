@@ -46,7 +46,8 @@ use crate::runs::launch::LaunchPlan;
 use biffix_workflow::engines::Engine;
 use biffix_workflow::formschema::FormSchema;
 use biffix_workflow::validate::{
-    coerce_params, default_nextflow_outdir, input_paths_to_check, validate_params, ValidationError,
+    coerce_params, default_nextflow_outdir, input_paths_to_check, validate_params_provided,
+    ValidationError,
 };
 use redaction::redact_secret_params;
 
@@ -373,7 +374,13 @@ pub async fn submit(
         );
     }
     req.plan.params = coerce_params(&form_schema.fields, req.plan.params);
-    let errors = validate_params(&form_schema.fields, &req.plan.params);
+    let profiles = form_schema.profiles.as_ref();
+    let errors = validate_params_provided(
+        &form_schema.fields,
+        &req.plan.params,
+        &profiles.map(|p| p.provided(&req.plan.profiles)).unwrap_or_default(),
+        &profiles.map(|p| p.cleared(&req.plan.profiles)).unwrap_or_default(),
+    );
     if !errors.is_empty() {
         return Err(SubmitError::Validation(errors));
     }
@@ -439,10 +446,12 @@ pub async fn submit(
         experiment_id: req.plan.experiment_id.clone(),
         single_job: req.plan.single_job.clone(),
         // Recorded only for a version with profiles (an anchor of any other run is as before):
-        // what the run applied, and what it asked for beyond the defaults (no submit asks for any
-        // yet).
+        // what the run applied, and what it asked for beyond the defaults.
         profiles: form_schema.profiles.as_ref().map(|_| req.plan.profiles.clone()),
-        requested_profiles: form_schema.profiles.as_ref().map(|_| Vec::new()),
+        requested_profiles: form_schema
+            .profiles
+            .as_ref()
+            .map(|_| req.plan.requested_profiles.clone()),
         ..biffix_core::event::RunSubmitted::new(
             req.version.id.as_str(),
             req.version.git_sha.as_str(),
@@ -762,6 +771,7 @@ mod tests {
                 experiment_id: None,
                 single_job: None,
                 profiles: vec![],
+                requested_profiles: vec![],
             },
             coordinator_queue: "coordinator".into(),
             project: crate::aws::batch::LaunchProject {

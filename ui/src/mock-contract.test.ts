@@ -1298,7 +1298,8 @@ describe('the mock API', () => {
     const profiled = obj(await call('GET', `/workflows/${q('112233445566:v2')}`));
     expect((profiled.form_schema as Record<string, Json>).profiles).toEqual({
       default: ['biffix'],
-      allowed: [],
+      allowed: ['umi_test'],
+      provides: { biffix: [], umi_test: ['duplex', 'min_reads', 'reads', 'umi_mode'] },
     });
     expect(obj(await call('GET', '/runs/run_01HGW2wgs30x'))).toMatchObject({
       workflow: '112233445566:v2',
@@ -1316,6 +1317,85 @@ describe('the mock API', () => {
       requested_profiles: [],
     });
     expect(await run('aabbccddeeff:v1')).toMatchObject({ profiles: [], requested_profiles: [] });
+  });
+
+  it('records the profiles a run requests and refuses ones its version does not allow', async () => {
+    const launched = obj(
+      await call('POST', '/runs', {
+        workflow_version_id: '112233445566:v2',
+        params: {},
+        profiles: [' umi_test', '', 'biffix', 'umi_test '],
+      }),
+    );
+    // Trimmed, blanks and repeats dropped, in the order given.
+    expect(obj(await call('GET', `/runs/${launched.run_id}`))).toMatchObject({
+      profiles: ['biffix', 'umi_test'],
+      requested_profiles: ['umi_test', 'biffix'],
+    });
+    // A `profiles` serde cannot read is axum's 422, as for any body field of the wrong type.
+    for (const profiles of ['umi_test', { a: 1 }, [1], ['umi_test', null]]) {
+      const bad = await call('POST', '/runs', {
+        workflow_version_id: '112233445566:v2',
+        params: {},
+        profiles,
+      });
+      expect(bad.status, JSON.stringify(profiles)).toBe(422);
+    }
+    const refusals: [string, string[], string][] = [
+      [
+        '112233445566:v2',
+        ['test'],
+        'profiles: profile `test` is not one this version allows (it allows: biffix, umi_test)',
+      ],
+      ['aabbccddeeff:v1', ['test'], 'profiles: this version declares no profiles'],
+      ['7a8b9c0d1e2f:dev1', ['test'], 'profiles: profiles are Nextflow-only'],
+    ];
+    for (const [version, profiles, message] of refusals) {
+      const bad = await call('POST', '/runs', {
+        workflow_version_id: version,
+        params: {},
+        profiles,
+      });
+      expect([bad.status, bad.text], version).toEqual([400, message]);
+    }
+    // As the server, a bad experiment is refused before the profiles are resolved.
+    const both = await call('POST', '/runs', {
+      workflow_version_id: '7a8b9c0d1e2f:dev1',
+      params: {},
+      profiles: ['test'],
+      experiment: 'exp_nope',
+    });
+    expect([both.status, both.text]).toEqual([400, '`experiment`: unknown experiment exp_nope']);
+  });
+
+  it('launches the sheet-profiles version with its sheet left to a profile, or as rows', async () => {
+    const version = obj(await call('GET', `/workflows/${q('ffaa00112233:v1')}`));
+    expect((version.form_schema as Record<string, Json>).profiles).toEqual({
+      default: ['biffix'],
+      allowed: ['demo'],
+      provides: { biffix: [], demo: ['input'] },
+    });
+    const left = obj(
+      await call('POST', '/runs', {
+        workflow_version_id: 'ffaa00112233:v1',
+        params: {},
+        profiles: ['demo'],
+      }),
+    );
+    expect(left.requested_profiles).toEqual(['demo']);
+    const rows = [{ sample: 'S1', fastq_1: 's3://b/s1.fq.gz' }];
+    const given = obj(
+      await call('POST', '/runs', {
+        workflow_version_id: 'ffaa00112233:v1',
+        params: {},
+        profiles: ['demo'],
+        tables: { input: rows },
+      }),
+    );
+    expect(obj(await call('GET', `/runs/${given.run_id}`))).toMatchObject({
+      requested_profiles: ['demo'],
+      input_tables: { input: { rows } },
+    });
   });
 
   it("launches a run from its version and request, never another run's facts", async () => {

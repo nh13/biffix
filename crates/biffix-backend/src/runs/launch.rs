@@ -227,6 +227,12 @@ pub struct LaunchPlan {
     /// parked instead. A plan without any keeps the format it had before profiles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<String>,
+    /// The Nextflow profiles the run requested beyond the version's defaults (trimmed, in the order
+    /// given, repeats dropped), recorded on the anchor (`RunSubmitted.requested_profiles`), so a
+    /// parked run keeps the submitter's choice. Additive, with no [`LAUNCH_PLAN_VERSION`] bump,
+    /// like [`Self::profiles`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requested_profiles: Vec<String>,
 }
 
 impl LaunchPlan {
@@ -2148,7 +2154,8 @@ mod tests {
                 vcpus: 32,
                 memory_mib: 61_184,
             }),
-            profiles: vec!["biffix".into()],
+            profiles: vec!["biffix".into(), "test".into()],
+            requested_profiles: vec!["test".into()],
         };
         let json = serde_json::to_value(&plan).unwrap();
         assert_eq!(serde_json::from_value::<LaunchPlan>(json.clone()).unwrap(), plan);
@@ -2204,8 +2211,11 @@ mod tests {
         // A plan parked before profiles existed (no `profiles` key) reads as none.
         let read: LaunchPlan = serde_json::from_value(plan_before_profiles()).unwrap();
         assert!(read.profiles.is_empty());
-        // ... and a plan with none writes no `profiles` key, as before.
-        assert!(serde_json::to_value(&read).unwrap().get("profiles").is_none());
+        assert!(read.requested_profiles.is_empty());
+        // ... and a plan with none writes neither key, as before.
+        let written = serde_json::to_value(&read).unwrap();
+        assert!(written.get("profiles").is_none());
+        assert!(written.get("requested_profiles").is_none());
         let with = LaunchPlan { profiles: vec!["biffix".into()], ..read };
         let json = serde_json::to_value(&with).unwrap();
         assert_eq!(json["profiles"], serde_json::json!(["biffix"]));

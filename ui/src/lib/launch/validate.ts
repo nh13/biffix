@@ -326,10 +326,18 @@ function checkPath(field: FormField, v: unknown): string | null {
   return 'must be a string path';
 }
 
-/** Every error in `params`, in field order, over the active fields (`validate::validate_params`). */
+/**
+ * Every error in `params`, in field order, over the active fields
+ * (`validate::validate_params_provided`). `provided` names the params the run's profiles set: such a
+ * required field left out (or null) is given by its profile; set blank, it is still `required`.
+ * `cleared` names the params they clear: such a required field needs a value even with a default,
+ * which the run would not get.
+ */
 export function validateParams(
   fields: readonly FormField[],
   params: Record<string, unknown>,
+  provided: ReadonlySet<string> = new Set<string>(),
+  cleared: ReadonlySet<string> = new Set<string>(),
 ): ValidationError[] {
   const errors: ValidationError[] = [];
   const inactive = inactiveFields(fields, params);
@@ -337,15 +345,19 @@ export function validateParams(
     if (inactive.has(field.name)) continue;
     const v = params[field.name];
     const push = (message: string) => errors.push({ field: field.name, message });
+    // Required with no default, or with one the run's profiles clear (so the run would not get it).
+    const needsValue = field.required && (isUnset(field.default) || cleared.has(field.name));
     if (isUnset(v)) {
       // The engine runs an omitted param with its declared default, so a default satisfies
-      // `required`.
-      if (field.required && isUnset(field.default)) push('required');
+      // `required`, as does a profile that sets it.
+      if (needsValue && !provided.has(field.name)) push('required');
       continue;
     }
     // A blank string gives a required param no value. With a default it is left to the checks
-    // below, like any other value (`validate::validate_params`).
-    if (typeof v === 'string' && isBlank(v) && field.required && isUnset(field.default)) {
+    // below, like any other value (`validate::validate_params`), unless a profile sets the param:
+    // then the blank would replace the profile's value.
+    const blankRequired = needsValue || (field.required && provided.has(field.name));
+    if (typeof v === 'string' && isBlank(v) && blankRequired) {
       push('required');
       continue;
     }

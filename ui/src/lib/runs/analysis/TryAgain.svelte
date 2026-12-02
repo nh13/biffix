@@ -17,6 +17,8 @@
   } from '#lib/api/index.js';
   import { parseSchema } from '#lib/workflows/schema.js';
   import { singleJobNote, singleJobOf } from '#lib/launch/form.js';
+  import { droppedProfilesError } from '#lib/launch/profiles.js';
+  import { droppedProfilesRun, recordDroppedProfiles } from '#lib/launch/droppedProfiles.svelte.js';
   import {
     fixHref,
     isFixMode,
@@ -47,6 +49,11 @@
   let asking = $state(false);
   let launching = $state(false);
   let error = $state<string | null>(null);
+  // A run the backend accepted without the profiles it was sent (by this launch or another on the
+  // page), when this one would send profiles too (the run's own, which it chooses again): the
+  // dialog links it rather than launch, which would only start another such run.
+  const sendsProfiles = $derived((run.requested_profiles ?? []).some((n) => n.trim() !== ''));
+  const accepted = $derived(sendsProfiles ? droppedProfilesRun() : null);
 
   const versionId = $derived(run.workflow ?? '');
   const resume = $derived(mode === 'resume');
@@ -92,7 +99,7 @@
   }
 
   async function confirm() {
-    if (launching) return;
+    if (launching || accepted) return;
     launching = true;
     error = null;
     try {
@@ -106,9 +113,15 @@
         await goto(launchFormHref(versionId, run.run_id, { resume }));
         return;
       }
-      const { run_id } = await submitRun(request);
+      const answer = await submitRun(request);
+      // A backend from before per-run profiles launches without them: say so, here.
+      const dropped = droppedProfilesError(request, answer);
+      if (dropped !== null) {
+        recordDroppedProfiles({ runId: answer.run_id, message: dropped });
+        return;
+      }
       asking = false;
-      await goto(runTabHref(run_id, 'overview'));
+      await goto(runTabHref(answer.run_id, 'overview'));
     } catch (e) {
       error = errorMessage(e);
     } finally {
@@ -139,16 +152,27 @@
     </h2>
     <p>{tryAgainHint(mode)}.</p>
     {#if singleJobHint}<p>{singleJobHint}</p>{/if}
-    <p class="muted">
-      It starts as a new analysis; this one stays as it is. Want to change something first?
-      <a href={launchFormHref(versionId, run.run_id, { resume })}>Open the launch form</a>.
-    </p>
-    {#if error}<p class="error" role="alert">Couldn't start it: {error}</p>{/if}
+    {#if !accepted}
+      <p class="muted">
+        It starts as a new analysis; this one stays as it is. Want to change something first?
+        <a href={launchFormHref(versionId, run.run_id, { resume })}>Open the launch form</a>.
+      </p>
+    {/if}
+    {#if accepted}
+      <p class="error" role="alert">
+        {accepted.message}
+        <a href={runTabHref(accepted.runId, 'overview')}>Open run {accepted.runId}</a>
+      </p>
+    {:else if error}<p class="error" role="alert">Couldn't start it: {error}</p>{/if}
     <div class="buttons">
-      <button class="btn" onclick={() => (asking = false)} disabled={launching}>Not now</button>
-      <button class="btn btn-primary" onclick={confirm} disabled={launching}
-        >{launching ? 'Starting…' : resume ? 'Resume' : 'Run again'}</button
+      <button class="btn" onclick={() => (asking = false)} disabled={launching}
+        >{accepted ? 'Close' : 'Not now'}</button
       >
+      {#if !accepted}
+        <button class="btn btn-primary" onclick={confirm} disabled={launching}
+          >{launching ? 'Starting…' : resume ? 'Resume' : 'Run again'}</button
+        >
+      {/if}
     </div>
   </Dialog>
 {/if}
@@ -175,6 +199,7 @@
     margin: 0 0 0.6rem;
     font-size: 0.88rem;
   }
+  .error a,
   .muted a {
     color: var(--accent);
     text-decoration: underline;

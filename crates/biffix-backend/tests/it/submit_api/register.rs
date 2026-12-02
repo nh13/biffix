@@ -486,6 +486,10 @@ async fn register_rechecks_form_profiles() {
     let app = api::router(state);
     let mut snakemake = register_body();
     snakemake["form_schema"]["profiles"] = json!({"default": ["biffix"]});
+    // A prefill the UI would submit over the value the profile provides.
+    let mut prefilled =
+        with_profiles(json!({"allowed": ["test"], "provides": {"test": ["reads"]}}));
+    prefilled["form_schema"]["fields"][0]["prefill"] = json!("s3://b/in.fastq");
     for (body, want) in [
         (with_profiles(json!({"default": ["-x"]})), "is not a profile name"),
         (with_profiles(json!({"default": ["a"], "allowed": ["a"]})), "listed more than once"),
@@ -497,6 +501,15 @@ async fn register_rechecks_form_profiles() {
         (
             with_profiles(json!({"provides": {"test": ["genome"]}})),
             "is not a default or allowed profile",
+        ),
+        (prefilled, "profile `test` provides `reads`, which the form prefills"),
+        (
+            with_profiles(json!({"default": ["biffix"], "clears": {"biffix": ["reads"]}})),
+            "`profiles.clears`: `biffix` is not an allowed profile",
+        ),
+        (
+            with_profiles(json!({"allowed": ["test"], "clears": {"test": ["nope"]}})),
+            "profile `test` clears `nope`, which is not a form field",
         ),
         (snakemake, "applies only to Nextflow"),
         // Bounded as the CLI bounds them.

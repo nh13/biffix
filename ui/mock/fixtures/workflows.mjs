@@ -126,6 +126,20 @@ export const LAB_VERSION = {
   created_by_label: 'bob@lab.example.org',
 };
 
+// A profiled version (not in the list; reached by id) whose samplesheet, built as rows, a choosable
+// profile (`demo`) provides: a run may leave the sheet to the profile, or add rows over it.
+export const SHEET_PROFILES_VERSION = {
+  id: 'ffaa00112233:v1',
+  name: 'sheet-profiles',
+  project: 'genomics',
+  engine: 'nextflow',
+  engine_version: '25.10.4',
+  git_sha: 'ffaa00112233',
+  image_digest: 'sha256:' + '6'.repeat(64),
+  queue_classes: ['cpu-spot'],
+  created_at_micros: (now - 100) * 1_000_000,
+};
+
 // A version still being built (not in the list; reached by id): its runtime is ready but one of its
 // images is importing and another failed, so the Run tab shows why it cannot run.
 export const PENDING_VERSION = {

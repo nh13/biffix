@@ -67,5 +67,6 @@ pub(super) async fn park(
         state: biffix_core::state::RunState::PreparingImages.as_str().to_string(),
         coordinator_job_id: None,
         assumed_role_arn: None,
+        requested_profiles: None,
     })
 }

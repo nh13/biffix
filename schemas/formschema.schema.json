@@ -42,7 +42,7 @@
       }
     },
     "profiles": {
-      "description": "Nextflow: the profiles every run applies and those a run may add (`profiles:` in\n`biffix.yaml`; see [`crate::profiles`]), and the params each provides (reserved: empty for\nnow, filled by the CLI in a later change). Absent ⇒ runs pass no `-profile`.",
+      "description": "Nextflow: the profiles every run applies and those a run may add (`profiles:` in\n`biffix.yaml`; see [`crate::profiles`]), and the names of the params each provides.\nAbsent ⇒ runs pass no `-profile`.",
       "anyOf": [
         {
           "$ref": "#/$defs/FormProfiles"
@@ -444,6 +444,16 @@
             "type": "string"
           }
         },
+        "clears": {
+          "description": "An allowed profile → the names of the params it clears: non-null under the defaults, null\n(or absent) under the defaults plus it. [`FormProfiles::provided`] counts none of them as\ngiven once the profile is chosen. Names only, form fields only, never the Nextflow outdir,\nas for `provides`; the CLI records each list sorted.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
         "default": {
           "description": "Applied to every run, in this order.",
           "type": "array",
@@ -453,7 +463,7 @@
           }
         },
         "provides": {
-          "description": "A default or allowed profile → the names of the params it provides (a value the run\nwithout it does not have). Names only: a value may hold the registering machine's paths.\nReserved: empty for now (the CLI fills it in a later change); the backend only\nre-validates it.",
+          "description": "A default or allowed profile → the names of the params it provides (a non-null value the\nrun without it does not have). Each default is keyed with what the defaults together\nprovide over no profile; each allowed name with what it adds to the defaults. Names only:\na value may hold the registering machine's paths. The backend checks that every key is a\ndefault or allowed profile and every name a form field, never the Nextflow outdir (biffix\nfills it for every run, over any profile's) and never a prefilled one\n([`FormProfiles::validate`]); the CLI also records each list sorted.",
           "type": "object",
           "additionalProperties": {
             "type": "array",

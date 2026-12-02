@@ -1,6 +1,7 @@
 <script lang="ts">
   // The Expert form's sticky footer: what is left to fix (or that it is ready), a launch that
   // failed, the cost estimate, and the launch button.
+  import { runTabHref } from '#lib/runs/runNav.js';
   import ProblemList from './ProblemList.svelte';
   import { launchForm } from './launchForm.svelte';
 
@@ -14,7 +15,13 @@
     {:else}
       <ProblemList list={form.problems} />
     {/if}
-    {#if form.launchError}<span class="launch-error" role="alert">{form.launchError}</span>{/if}
+    {#if form.acceptedRun}<span class="launch-error" role="alert"
+        >{form.acceptedRun.message}
+        <a href={runTabHref(form.acceptedRun.runId, 'overview')}
+          >Open run {form.acceptedRun.runId}</a
+        ></span
+      >{:else if form.launchError}<span class="launch-error" role="alert">{form.launchError}</span
+      >{/if}
     {#if form.estimate.text}<span
         class="estimate"
         title="From this workflow's recent successful runs">{form.estimate.text}</span
@@ -62,6 +69,10 @@
   .launch-error {
     color: var(--fg-fail);
     font-size: 0.8rem;
+  }
+  .launch-error a {
+    color: inherit;
+    text-decoration: underline;
   }
   .launch {
     font-size: 0.9rem;

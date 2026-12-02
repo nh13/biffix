@@ -9,6 +9,7 @@ import {
   usedOptions,
   usedSheets,
   sharesOriginFolder,
+  paramsFileProfiles,
 } from './inputs';
 
 const field = (name: string, over: Partial<FormField> = {}): FormField =>
@@ -188,5 +189,34 @@ describe('sharesOriginFolder', () => {
     expect(sharesOriginFolder(run, null)).toBe(false);
     expect(sharesOriginFolder({ ...run, resumed_from: null }, run)).toBe(false);
     expect(sharesOriginFolder({ ...run, output_prefix: null }, run)).toBe(false);
+  });
+});
+
+describe('paramsFileProfiles', () => {
+  const profiled = {
+    ...schema,
+    profiles: { default: ['biffix'], allowed: ['test'], provides: { test: ['fasta'] } },
+  } as unknown as FormSchema;
+  it("gives the run's requested profiles to the params file's command", () => {
+    expect(paramsFileProfiles({ requested_profiles: ['test'] }, profiled)).toEqual({
+      profiles: ['test'],
+      notes: [],
+    });
+    expect(paramsFileProfiles({ requested_profiles: [] }, profiled)).toEqual({
+      profiles: [],
+      notes: [],
+    });
+  });
+  it("says so when a profiled version's run profiles couldn't be read", () => {
+    for (const requested of [null, undefined])
+      expect(paramsFileProfiles({ requested_profiles: requested }, profiled)).toEqual({
+        profiles: [],
+        notes: [
+          "The run's profiles couldn't be read; add --engine-profile with any it used to the command.",
+        ],
+      });
+    // A version without profiles, or one not loaded, has nothing to say.
+    expect(paramsFileProfiles({ requested_profiles: null }, schema).notes).toEqual([]);
+    expect(paramsFileProfiles({ requested_profiles: null }, null).notes).toEqual([]);
   });
 });

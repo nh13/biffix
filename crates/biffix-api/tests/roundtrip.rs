@@ -408,6 +408,7 @@ fn submit_round_trips() {
         retention: None,
         images: None,
         single_job: None,
+        profiles: None,
     });
     // A submit carrying target, output-prefix, retries, keep-going and resume overrides must
     // round-trip.
@@ -432,12 +433,14 @@ fn submit_round_trips() {
             cpus: Some(32),
             memory_gib: Some(64),
         }),
+        profiles: Some(vec!["test".into()]),
     });
     rt(SubmittedRun {
         run_id: RunId::new("run-1"),
         state: "submitted".into(),
         coordinator_job_id: Some("job-1".into()),
         assumed_role_arn: Some("arn:aws:iam::1:role/r".into()),
+        requested_profiles: Some(vec!["test".into()]),
     });
     // A run still preparing its images has no coordinator yet.
     rt(SubmittedRun {
@@ -445,6 +448,7 @@ fn submit_round_trips() {
         state: "preparing_images".into(),
         coordinator_job_id: None,
         assumed_role_arn: None,
+        requested_profiles: None,
     });
 }
 
@@ -721,6 +725,7 @@ proptest! {
             retention: None,
             images: None,
             single_job: None,
+            profiles: None,
         });
         rt(RunSummary {
             experiment_id,

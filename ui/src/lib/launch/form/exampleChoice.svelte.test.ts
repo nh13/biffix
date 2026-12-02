@@ -10,6 +10,7 @@ const entered = (input: string): FormSnapshot => ({
   refChoice: NO_CHOICE,
   retention: 'default',
   experiment: null,
+  profiles: [],
   runName: 'run',
   from: null,
   notice: null,

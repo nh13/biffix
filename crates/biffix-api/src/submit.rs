@@ -107,6 +107,12 @@ pub struct RunSubmitRequest {
     /// work directory would be on one host's local disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub single_job: Option<SingleJobRequest>,
+    /// Requested Nextflow profiles, added after the version's default profiles (in the order
+    /// given, repeats dropped). Each must be one of the version's default or allowed profiles;
+    /// a version that declares no profiles, or a Snakemake version, refuses any. Names are
+    /// trimmed and empty ones dropped. Absent or empty ⇒ the version's defaults only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<Vec<String>>,
 }
 
 /// A run's single-job settings (`RunSubmitRequest.single_job`). A size is either `instance` or
@@ -167,4 +173,10 @@ pub struct SubmittedRun {
     /// Absent while the run is preparing images.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assumed_role_arn: Option<String>,
+    /// The Nextflow profiles the run requested beyond its version's defaults, as recorded (in the
+    /// order requested, repeats dropped; `[]` for none), so a client can tell they were applied.
+    /// Present for a version that declares profiles; absent for any other, and from a backend
+    /// that predates per-run profiles (which ignores `profiles` in the request).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_profiles: Option<Vec<String>>,
 }

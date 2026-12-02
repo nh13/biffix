@@ -98,6 +98,14 @@ pub(crate) enum RunsCommand {
         /// Launch the run outside any experiment, even when resuming a run that is in one.
         #[arg(long)]
         no_experiment: bool,
+        /// Nextflow profiles to add to the version's defaults for this run (comma-separated, each
+        /// one the version allows). They are passed to Nextflow in the order given; which one wins
+        /// between profiles that set the same thing depends on Nextflow's config parser. An empty
+        /// value (`--engine-profile ''`) adds none beyond the defaults. On a resume, defaults to
+        /// the profiles the resumed run requested. A resume is refused when those can't be read or
+        /// this version no longer allows one; pass --engine-profile to choose.
+        #[arg(long, value_name = "NAMES")]
+        engine_profile: Option<String>,
         /// Run the whole workflow as one AWS Batch job on one host (single-job mode): every task
         /// runs on that host in the image its Batch job would run, its working files on the host's
         /// local disk (a Snakemake run still publishes every output to its output prefix). The
@@ -226,6 +234,7 @@ impl RunsCommand {
                 image,
                 experiment,
                 no_experiment,
+                engine_profile,
                 single_job,
                 instance,
                 cpus,
@@ -249,6 +258,7 @@ impl RunsCommand {
                         retention: retention.map(Into::into),
                         images: image,
                         experiment: commands::runs::ExperimentChoice::of(experiment, no_experiment),
+                        profiles: engine_profile.as_deref().map(commands::runs::profile_names),
                         single_job: single_job.then_some(biffix_api::SingleJobRequest {
                             queue_class: single_job_queue_class,
                             instance,
@@ -371,6 +381,29 @@ mod tests {
         };
         assert_eq!(resume_of(&[]), None);
         assert_eq!(resume_of(&["--resume-from", "run-abc"]).as_deref(), Some("run-abc"));
+    }
+
+    #[test]
+    fn engine_profile_parses_to_names() {
+        let profiles_of = |args: &[&str]| {
+            let mut argv = vec!["biffix", "runs", "submit", "v1"];
+            argv.extend_from_slice(args);
+            match Cli::try_parse_from(argv).unwrap().command {
+                Command::Runs { command: RunsCommand::Submit { engine_profile, .. } } => {
+                    engine_profile.as_deref().map(commands::runs::profile_names)
+                }
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(profiles_of(&[]), None);
+        assert_eq!(profiles_of(&["--engine-profile", ""]), Some(vec![]));
+        assert_eq!(profiles_of(&["--engine-profile", " , "]), Some(vec![]));
+        assert_eq!(
+            profiles_of(&["--engine-profile", "test, fast,,"]),
+            Some(vec!["test".to_string(), "fast".to_string()])
+        );
+        // The global `--profile` stays the login profile.
+        assert_eq!(profiles_of(&["--profile", "work"]), None);
     }
 
     #[test]

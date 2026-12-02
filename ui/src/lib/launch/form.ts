@@ -37,6 +37,14 @@ import {
   type RefChoice,
 } from './referenceChoice';
 import { asRetention, type Retention } from './retention';
+import { isBlank, NEXTFLOW_OUTDIR } from './fieldValues';
+import {
+  choosableProfiles,
+  clearedBy,
+  hasProfiles,
+  providedBy,
+  type ProfileSource,
+} from './profiles';
 
 /** What the form holds: the values the user set, keyed by param name. Absent ⇒ the default. */
 export type FormValues = Record<string, unknown>;
@@ -51,9 +59,6 @@ export type LaunchTarget = Pick<
 > &
   /** The project it runs in (its experiments are offered on the wizard's Review). */
   Partial<Pick<WorkflowDetail, 'project'>>;
-
-/** The Nextflow param biffix defaults into the run's own results folder when it is left unset. */
-export const NEXTFLOW_OUTDIR = 'outdir';
 
 /** Turn `min_trimmed_reads` into `Min trimmed reads`. */
 export function humanize(name: string): string {
@@ -216,11 +221,6 @@ export function layout(
   return { cards, advanced, outdir };
 }
 
-/** Whether a form value is unset: absent, null, or text that is only whitespace. */
-export function isBlank(v: unknown): boolean {
-  return v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
-}
-
 /**
  * The params the form's values submit: blank values are left out (the engine's default applies),
  * a number typed as text becomes a number, and text is trimmed. Hidden-by-condition fields are left
@@ -249,8 +249,15 @@ export function validateForm(
   schema: FormSchema,
   engine: string,
   values: FormValues,
+  provided: ReadonlySet<string> = new Set<string>(),
+  cleared: ReadonlySet<string> = new Set<string>(),
 ): ValidationError[] {
-  return validateParams(effectiveFields(schema, engine), paramsFrom(schema, values));
+  return validateParams(
+    effectiveFields(schema, engine),
+    paramsFrom(schema, values),
+    provided,
+    cleared,
+  );
 }
 
 /** Fill a run-name template: `{date}` (the local YYYY-MM-DD) and `{workflow}`. */
@@ -277,6 +284,8 @@ export interface CommandOptions {
   experiment?: string | null;
   /** The submit-time images (a re-run's, each pinned). */
   images?: readonly string[];
+  /** The Nextflow profiles chosen beyond the version's defaults. */
+  profiles?: readonly string[];
 }
 
 /** `text` as one shell word: as is when plain, else single-quoted. */
@@ -293,20 +302,22 @@ export function paramsCommand(workflowId: string, opts: CommandOptions = {}): st
   if (opts.retention && opts.retention !== 'default')
     cmd += ` --retention ${opts.retention.replaceAll('_', '-')}`;
   for (const image of opts.images ?? []) cmd += ` --image ${shellWord(image)}`;
+  if (opts.profiles?.length) cmd += ` --engine-profile ${opts.profiles.map(shellWord).join(',')}`;
   return cmd;
 }
 
 /**
  * The params file `biffix runs submit --params` accepts for these params, headed by the command
- * that submits it. `rowSheets` names samplesheets built as rows in the form: the file cannot carry
- * them, so the header says so.
+ * that submits it and each of `notes`. `rowSheets` names samplesheets built as rows in the form:
+ * the file cannot carry them, so the header says so.
  */
 export function paramsYaml(
   workflowId: string,
   params: Record<string, unknown>,
-  opts: CommandOptions & { rowSheets?: string[]; secrets?: string[] } = {},
+  opts: CommandOptions & { rowSheets?: string[]; secrets?: string[]; notes?: string[] } = {},
 ): string {
   let header = `# ${paramsCommand(workflowId, opts)}\n`;
+  for (const note of opts.notes ?? []) header += `# ${note}\n`;
   for (const sheet of opts.rowSheets ?? [])
     header += `# Not included: the samplesheet \`${sheet}\` built in the form; give its file as \`${sheet}\`.\n`;
   // A secret is never written to a file: the command gives it.
@@ -362,6 +373,11 @@ export interface RunFacts {
   experiment_id?: string | null;
   /** How it ran when it ran as one job on a whole host (`RunDetail.single_job`). */
   single_job?: { queue_class: string; instance_type: string } | null;
+  /**
+   * The Nextflow profiles it requested beyond its version's defaults (`[]`: none); `null` or absent
+   * when its submit record could not be read.
+   */
+  requested_profiles?: string[] | null;
 }
 
 export interface Prefill {
@@ -385,6 +401,39 @@ export interface Prefill {
    * refuses `single_job` with `resume_from`), so it runs one Batch job per task.
    */
   singleJob: SingleJobRequest | null;
+  /** The profiles chosen again: those the prior run requested that this version still offers. */
+  profiles: string[];
+  /** Why the chosen profiles are not the prior run's, when they may not be; else `null`. */
+  profilesNote: string | null;
+}
+
+/**
+ * The profiles a resume or re-run of a run that requested `requested` chooses on `schema`: each
+ * one it still offers, in the order the run requested them (Nextflow's v2 config parser applies
+ * them in `-profile` order; a default is applied anyway), and a note when the prior run's could not
+ * be read or are not all offered.
+ */
+function profilesFromRun(
+  schema: FormSchema,
+  requested: string[] | null | undefined,
+): Pick<Prefill, 'profiles' | 'profilesNote'> {
+  if (!hasProfiles(schema)) return { profiles: [], profilesNote: null };
+  if (requested == null)
+    return {
+      profiles: [],
+      profilesNote:
+        "The earlier run's profiles couldn't be read, so none are chosen; choose any it used.",
+    };
+  const choosable = choosableProfiles(schema);
+  const defaults = new Set(schema.profiles?.default ?? []);
+  const gone = [...new Set(requested.filter((n) => !choosable.includes(n) && !defaults.has(n)))];
+  return {
+    profiles: [...new Set(requested.filter((n) => choosable.includes(n)))],
+    profilesNote:
+      gone.length === 0
+        ? null
+        : `This version doesn't offer the ${gone.length === 1 ? 'profile' : 'profiles'} ${gone.join(', ')}, which the earlier run used.`,
+  };
 }
 
 /** The single-job settings that run `run` as one job again: its queue-class and instance type. */
@@ -493,6 +542,7 @@ export function prefillFromRun(run: RunFacts, schema: FormSchema, resume: boolea
     images: (run.submit_images ?? []).map(pinnedSpelling),
     experiment: run.experiment_id ?? null,
     singleJob: singleJobOf(run),
+    ...profilesFromRun(schema, run.requested_profiles),
   };
 }
 
@@ -522,6 +572,8 @@ export interface LaunchRequestInputs {
   } | null;
   retention: Retention;
   experiment: string | null;
+  /** The Nextflow profiles chosen beyond the version's defaults. */
+  profiles: string[];
 }
 
 /**
@@ -555,6 +607,8 @@ export function launchRequest(s: LaunchRequestInputs): RunSubmitRequest {
   if (s.engine === 'nextflow' && s.retention !== 'default') request.retention = s.retention;
   // Only when one is chosen, so a launch outside any experiment sends what it always has.
   if (s.experiment) request.experiment = s.experiment;
+  // Only for a version with profiles: the server refuses them on one without.
+  if (hasProfiles(s.schema)) request.profiles = [...s.profiles];
   return request;
 }
 
@@ -586,6 +640,8 @@ export interface LaunchInputs {
   reference: RefChoice;
   /** The chosen bundle, once loaded (`null` while loading, or none chosen). */
   bundle: ReferenceBundle | null;
+  /** The Nextflow profiles chosen beyond the version's defaults (absent: none). */
+  profiles?: readonly string[];
 }
 
 /** What the launch form derives from [`LaunchInputs`]; the intermediates are the form's own too. */
@@ -606,6 +662,10 @@ export interface LaunchParts {
   errors: ValidationError[];
   /** The row-built sheets' own problems. */
   sheetProblems: Problem[];
+  /** Each param the run's profiles set → the profiles that set it ([`providedBy`]). */
+  provided: Map<string, ProfileSource>;
+  /** The params the run's profiles clear ([`clearedBy`]): the run gets them null, not the default. */
+  cleared: Set<string>;
 }
 
 /**
@@ -615,6 +675,8 @@ export interface LaunchParts {
  */
 export function launchParts(s: LaunchInputs): LaunchParts {
   const { schema, engine, values, tables, sheetModes, reference, bundle } = s;
+  const provided = providedBy(schema, s.profiles ?? []);
+  const cleared = clearedBy(schema, s.profiles ?? []);
   const hasRows = (f: FormField) => (tables[f.name]?.length ?? 0) > 0;
   const sheetRowFields = schema.fields.filter(
     (f) => f.widget === 'samplesheet' && f.samplesheet && sheetModes[f.name] !== 'path',
@@ -635,7 +697,12 @@ export function launchParts(s: LaunchInputs): LaunchParts {
   // rows; the rows themselves are checked against the sheet's columns.
   const checked = valuesForValidation(schema, { ...submittedValues }, reference, bundle);
   for (const f of rowFields) if (hasRows(f)) checked[f.name] = pendingSheetUri(f.samplesheet!);
-  const errors = referenceErrors(schema, reference, bundle, validateForm(schema, engine, checked));
+  const errors = referenceErrors(
+    schema,
+    reference,
+    bundle,
+    validateForm(schema, engine, checked, new Set(provided.keys()), cleared),
+  );
   // A row's problem names its sample (or row), so the problem lists point at it.
   const sheetProblems = rowFields.flatMap((f) =>
     hasRows(f)
@@ -660,6 +727,8 @@ export function launchParts(s: LaunchInputs): LaunchParts {
     params,
     errors,
     sheetProblems,
+    provided,
+    cleared,
   };
 }
 
@@ -797,12 +866,15 @@ export interface LaunchExtras {
   experiment?: string | null;
   /** The experiment a fresh form starts in (the link's `?experiment=`). */
   defaultExperiment?: string | null;
+  /** The Nextflow profiles chosen (a fresh form chooses none). */
+  profiles?: readonly string[];
 }
 
 /**
  * Whether the form holds something the user entered that an example would overwrite: a param sent
  * with a value other than a fresh form's (its prefills), a samplesheet row with anything in it, a
- * chosen reference bundle, or a run name, retention or experiment other than a fresh form's.
+ * chosen reference bundle, a chosen profile, or a run name, retention or experiment other than a
+ * fresh form's.
  * Typing a value and clearing it again is nothing to lose.
  */
 export function formHasInput(
@@ -825,6 +897,7 @@ export function formHasInput(
   )
     return true;
   if (extras.retention !== undefined && extras.retention !== 'default') return true;
+  if ((extras.profiles?.length ?? 0) > 0) return true;
   if (
     extras.experiment !== undefined &&
     (extras.experiment ?? null) !== (extras.defaultExperiment ?? null)
@@ -853,6 +926,8 @@ export interface Draft {
   retention?: Retention;
   /** The experiment chosen on the wizard's Review (absent: none). */
   experiment?: string | null;
+  /** The Nextflow profiles chosen (absent: none). */
+  profiles?: string[];
 }
 
 const draftKey = (versionId: string) => `biffix:launch-draft:${versionId}`;

@@ -14,12 +14,17 @@
     reference: ReviewReference | null;
     /** The options changed from a fresh form's. */
     options: ReviewOption[];
+    /**
+     * The Nextflow profiles the launch applies: the version's defaults, then those chosen (`null`:
+     * the version declares none).
+     */
+    profiles?: { defaults: string[]; chosen: string[] } | null;
     /** A step's link (step 1, picking the pipeline, is New run). */
     stepHref: (n: WizardStep) => string;
     /** A step link's click (a plain one moves in place, a new-tab one opens the link). */
     onnav: (e: MouseEvent, n: WizardStep) => void;
   }
-  let { pipeline, samples, reference, options, stepHref, onnav }: Props = $props();
+  let { pipeline, samples, reference, options, profiles = null, stepHref, onnav }: Props = $props();
 </script>
 
 <div class="review-grid">
@@ -41,7 +46,12 @@
       >
     </div>
     {#each samples as line (line.name)}
-      {#if line.kind === 'rows'}
+      {#if line.setBy}
+        <p class="rv-sub">
+          <span class="rv-label">{line.label}:</span>
+          <span class="muted">set by {line.setBy}</span>
+        </p>
+      {:else if line.kind === 'rows'}
         <p class="rv-main">
           {plural(line.count, 'sample')}
         </p>
@@ -74,9 +84,29 @@
       {#each reference.files as file (file.name)}
         <p class="rv-sub">
           <span class="rv-label">{file.label}:</span>
-          {#if file.value}<code>{file.value}</code>{:else}<span class="muted">not set</span>{/if}
+          {#if file.value}<code>{file.value}</code>{:else if file.setBy}<span class="muted"
+              >set by {file.setBy}</span
+            >{:else}<span class="muted">not set</span>{/if}
         </p>
       {/each}
+    </section>
+  {/if}
+  {#if profiles}
+    <section class="card review" aria-labelledby="rv-profiles">
+      <div class="rv-head">
+        <h3 id="rv-profiles">Profiles</h3>
+        <a href={stepHref(2)} onclick={(e) => onnav(e, 2)}
+          >Edit<span class="sr-only"> profiles</span></a
+        >
+      </div>
+      {#if profiles.chosen.length > 0}
+        <p class="rv-main">{profiles.chosen.join(', ')}</p>
+      {:else}
+        <p class="rv-main">None chosen</p>
+      {/if}
+      {#if profiles.defaults.length > 0}
+        <p class="rv-sub">Always applied: {profiles.defaults.join(', ')}</p>
+      {/if}
     </section>
   {/if}
   <section class="card review" aria-labelledby="rv-options">

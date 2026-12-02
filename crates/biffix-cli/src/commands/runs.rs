@@ -7,8 +7,9 @@ use biffix_core::ids::RunId;
 use biffix_core::state::RunState;
 use biffix_workflow::engines::Engine;
 use biffix_workflow::formschema::FormSchema;
+use biffix_workflow::profiles::RunProfiles;
 use biffix_workflow::validate::{
-    coerce_params, default_nextflow_outdir, validate_params, NEXTFLOW_OUTDIR_PARAM,
+    coerce_params, default_nextflow_outdir, validate_params_provided, NEXTFLOW_OUTDIR_PARAM,
 };
 
 use biffix_api::{
@@ -118,10 +119,81 @@ pub struct SubmitOpts {
     pub images: Vec<String>,
     /// The experiment to launch the run into; the server checks it.
     pub experiment: ExperimentChoice,
+    /// Nextflow profiles to add to the version's defaults (`--engine-profile`); `Some(vec![])`
+    /// asks for none. `None` on a resume inherits the ones the prior run requested; on a fresh
+    /// run it is the version's defaults only.
+    pub profiles: Option<Vec<String>>,
     /// Run as one Batch job on one host (`--single-job`), with these overrides of the version's
     /// default queue-class and size; `None` runs one Batch job per task.
     pub single_job: Option<biffix_api::SingleJobRequest>,
     pub follow: bool,
+}
+
+/// The profile names `--engine-profile` gives: split on `,`, each trimmed, blanks dropped.
+pub(crate) fn profile_names(flag: &str) -> Vec<String> {
+    flag.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).collect()
+}
+
+/// The profiles a run of a version of `engine` whose form is `form` applies when it requests
+/// `requested`, refused before the API is asked by the rule the server applies
+/// ([`biffix_workflow::profiles::run_profiles`]). `inherited_from` names the resumed run the names
+/// came from, so a refusal says so.
+fn effective_profiles(
+    engine: Engine,
+    form: &FormSchema,
+    requested: &[String],
+    inherited_from: Option<&str>,
+) -> CliResult<RunProfiles> {
+    biffix_workflow::profiles::run_profiles(engine, form.profiles.as_ref(), requested).map_err(
+        |e| {
+            let hint = inherited_from.map_or_else(String::new, |id| {
+                format!(" (inherited from {id}; pass --engine-profile to choose others)")
+            });
+            CliError::InvalidInput(format!("profiles: {e}{hint}"))
+        },
+    )
+}
+
+/// Refuse a submit answer that does not echo the profiles `run_id` requested (`expected`, as the
+/// server records them; none checked when empty): a backend from before per-run profiles ignores
+/// `profiles` in the request and launches with the version's defaults only.
+fn check_requested_echo(
+    run_id: &str,
+    expected: &[String],
+    echoed: Option<&[String]>,
+) -> CliResult<()> {
+    if expected.is_empty() || echoed == Some(expected) {
+        return Ok(());
+    }
+    Err(CliError::Unclassified(format!(
+        "run {run_id} was submitted without the requested profiles {}: the deployment's backend \
+         predates per-run profiles; cancel it (`biffix runs cancel {run_id}`), upgrade the \
+         backend, and submit again",
+        expected.join(", ")
+    )))
+}
+
+/// The profiles a resume of `prior_id` requests without `--engine-profile`: the ones the prior run
+/// requested. When those cannot be read, a version with profiles is refused (sending none would
+/// silently drop them); one without sends none.
+fn inherited_profiles(
+    prior_id: &str,
+    prior: Option<Vec<String>>,
+    form: &FormSchema,
+) -> CliResult<Option<Vec<String>>> {
+    match prior {
+        None if form.profiles.is_some() => Err(CliError::InvalidInput(format!(
+            "cannot read the profiles run {prior_id} requested; pass --engine-profile (empty for \
+             none)"
+        ))),
+        None => Ok(None),
+        Some(names) => {
+            if !names.is_empty() {
+                teprintln!("[biffix] inheriting profiles from {prior_id}: {}", names.join(", "));
+            }
+            Ok(Some(names))
+        }
+    }
 }
 
 /// Refuse a `--single-job` the version cannot take before the API is asked: a version that does not
@@ -165,15 +237,44 @@ pub async fn submit(session: &mut Session, opts: SubmitOpts) -> CliResult<()> {
     // A resumed run starts from the params the prior run used (minus secrets, which were recorded
     // redacted); `--params` then `--param` override them, so "resume with one change" is one flag.
     // It runs the prior run's submit-time images, pinned, unless `--image` names others.
-    // It is launched into the prior run's experiment too, unless a flag says otherwise.
-    let (params, images, prior_experiment) = match &opts.resume_from {
+    // It is launched into the prior run's experiment too, unless a flag says otherwise, and
+    // requests the profiles the prior run requested unless `--engine-profile` is given.
+    let mut inherited_from = None;
+    let (params, images, prior_experiment, profiles) = match &opts.resume_from {
         Some(prior_id) => {
             let prior = inherit_from(&client, prior_id, &form, opts.images.is_empty()).await?;
             let images = if opts.images.is_empty() { prior.images } else { opts.images };
-            (prior.params, images, prior.experiment_id)
+            let profiles = match opts.profiles {
+                Some(given) => Some(given),
+                None => {
+                    inherited_from = Some(prior_id.as_str());
+                    inherited_profiles(prior_id, prior.requested_profiles, &form)?
+                }
+            };
+            (prior.params, images, prior.experiment_id, profiles)
         }
-        None => (serde_json::Map::new(), opts.images, None),
+        None => (serde_json::Map::new(), opts.images, None, opts.profiles),
     };
+    let requested = profiles.as_deref().unwrap_or_default();
+    let engine = detail.engine.parse::<Engine>().ok();
+    let resolved = match engine {
+        Some(engine) => Some(effective_profiles(engine, &form, requested, inherited_from)?),
+        // An engine this CLI does not know: the request is sent as is for the server to decide,
+        // and the pre-check counts what the version's profiles provide if it accepts them.
+        None => biffix_workflow::profiles::run_profiles(
+            Engine::Nextflow,
+            form.profiles.as_ref(),
+            requested,
+        )
+        .ok(),
+    };
+    let (provided, cleared) = match (&form.profiles, &resolved) {
+        (Some(p), Some(r)) => (p.provided(&r.effective), p.cleared(&r.effective)),
+        _ => (BTreeSet::new(), BTreeSet::new()),
+    };
+    // What the server records as requested, to check its answer echoes it.
+    let expected_requested = resolved.map(|r| r.requested).unwrap_or_default();
+    let engine = engine.unwrap_or(Engine::Snakemake);
     let experiment = match opts.experiment {
         ExperimentChoice::Into(id) => Some(id.trim().to_string()),
         ExperimentChoice::Outside => None,
@@ -194,8 +295,14 @@ pub async fn submit(session: &mut Session, opts: SubmitOpts) -> CliResult<()> {
     }
     let params = params::assemble(params, from_file, &opts.inline, &form.fields)?;
 
-    let errors =
-        precheck(&form, &params, detail.engine == Engine::Nextflow.as_str(), reference.is_some())?;
+    let errors = precheck(
+        &form,
+        &params,
+        &provided,
+        &cleared,
+        engine == Engine::Nextflow,
+        reference.is_some(),
+    )?;
     if !errors.is_empty() {
         // Report every failing field at once; never echo a value (the messages carry only field
         // names and generic reasons, so a secret value cannot leak).
@@ -223,8 +330,14 @@ pub async fn submit(session: &mut Session, opts: SubmitOpts) -> CliResult<()> {
         retention: opts.retention,
         images: (!images.is_empty()).then_some(images),
         single_job: opts.single_job,
+        profiles,
     };
     let resp = client.submit_run(&req).await?;
+    check_requested_echo(
+        resp.run_id.as_str(),
+        &expected_requested,
+        resp.requested_profiles.as_deref(),
+    )?;
 
     let resumed_from = opts.resume_from.as_deref();
     match session.output {
@@ -272,10 +385,14 @@ const SERVER_FILLED: &str = "s3://server-resolved/";
 /// version's unset `outdir`), coerced as the server coerces them. A stand-in satisfies `required`
 /// and reads as set for `show_if`, but it is not the value the run gets, so the errors for those
 /// params (a pattern or a choice the placeholder cannot match) are the server's to judge and are
-/// dropped. The request itself carries the params as given.
+/// dropped. A required param one of the run's profiles sets (`provided`) counts as given; one they
+/// clear (`cleared`) needs a value even with a default. The request itself carries the params as
+/// given.
 fn precheck(
     form: &FormSchema,
     params: &serde_json::Map<String, serde_json::Value>,
+    provided: &BTreeSet<String>,
+    cleared: &BTreeSet<String>,
     nextflow: bool,
     with_reference: bool,
 ) -> CliResult<Vec<biffix_workflow::validate::ValidationError>> {
@@ -307,7 +424,7 @@ fn precheck(
         }
     }
     let checked = coerce_params(&form.fields, checked);
-    Ok(validate_params(&form.fields, &checked)
+    Ok(validate_params_provided(&form.fields, &checked, provided, cleared)
         .into_iter()
         .filter(|e| !server_filled.contains(&e.field))
         .collect())
@@ -319,6 +436,8 @@ struct Inherited {
     images: Vec<String>,
     /// The experiment the prior run is in, if any (checked to be open before it is inherited).
     experiment_id: Option<String>,
+    /// The profiles the prior run requested; `None` when its submit record could not be read.
+    requested_profiles: Option<Vec<String>>,
 }
 
 /// The experiment a resume of `prior_id` inherits: the prior run's `experiment_id` when it is still
@@ -399,6 +518,7 @@ async fn inherit_from(
         params: inherited.params,
         images,
         experiment_id: prior.summary.experiment_id.clone(),
+        requested_profiles: prior.requested_profiles.clone(),
     })
 }
 
@@ -882,25 +1002,56 @@ mod tests {
         let form = reference_form();
         // With a bundle and an unset `outdir`, both are the server's to fill: their rules are not
         // checked against placeholders, while `required` is satisfied.
-        let errors = precheck(&form, &params(serde_json::json!({})), true, true).unwrap();
+        let errors = precheck(
+            &form,
+            &params(serde_json::json!({})),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            true,
+            true,
+        )
+        .unwrap();
         assert_eq!(errors, []);
         // A param the server does not fill is still checked.
         let given = params(serde_json::json!({"label": "Not OK"}));
-        assert_eq!(failing(&precheck(&form, &given, true, true).unwrap()), ["label"]);
+        assert_eq!(
+            failing(
+                &precheck(&form, &given, &BTreeSet::new(), &BTreeSet::new(), true, true).unwrap()
+            ),
+            ["label"]
+        );
         // Without a bundle, `fasta` is the submitter's (required), and an `outdir` they give is
         // theirs to get right.
         let given = params(serde_json::json!({"outdir": "s3://other/x"}));
-        assert_eq!(failing(&precheck(&form, &given, true, false).unwrap()), ["fasta", "outdir"]);
+        assert_eq!(
+            failing(
+                &precheck(&form, &given, &BTreeSet::new(), &BTreeSet::new(), true, false).unwrap()
+            ),
+            ["fasta", "outdir"]
+        );
         // A number's string spelling passes (the server coerces it before validating); off
         // Nextflow, nothing defaults `outdir`.
         let given = params(serde_json::json!({"fasta": "s3://b/g.fa", "threads": "8"}));
-        assert_eq!(failing(&precheck(&form, &given, false, false).unwrap()), ["outdir"]);
+        assert_eq!(
+            failing(
+                &precheck(&form, &given, &BTreeSet::new(), &BTreeSet::new(), false, false).unwrap()
+            ),
+            ["outdir"]
+        );
     }
 
     #[test]
     fn a_reference_is_refused_for_a_form_without_a_bundle() {
         let form = form(serde_json::json!({"fields": [], "warnings": []}));
-        let err = precheck(&form, &serde_json::Map::new(), false, true).unwrap_err();
+        let err = precheck(
+            &form,
+            &serde_json::Map::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            false,
+            true,
+        )
+        .unwrap_err();
         assert!(
             matches!(err, CliError::InvalidInput(ref m) if m.contains("takes no reference bundle")),
             "{err:?}"
@@ -961,6 +1112,26 @@ mod tests {
         // A known terminal state keeps its own exit code; an unknown in-flight one keeps polling.
         assert_eq!(follow_outcome("r", "failed", true).unwrap().unwrap_err().exit_code(), 8);
         assert!(follow_outcome("r", "paused-by-a-newer-server", false).is_none());
+    }
+
+    #[test]
+    fn a_submit_answer_must_echo_the_requested_profiles() {
+        let names = |xs: &[&str]| xs.iter().map(ToString::to_string).collect::<Vec<_>>();
+        // Nothing requested: nothing to check, whatever the answer.
+        check_requested_echo("run-x", &[], None).unwrap();
+        check_requested_echo("run-x", &[], Some(&names(&[]))).unwrap();
+        check_requested_echo("run-x", &names(&["test"]), Some(&names(&["test"]))).unwrap();
+        for echoed in [None, Some(names(&[])), Some(names(&["fast"]))] {
+            let err = check_requested_echo("run-x", &names(&["test", "fast"]), echoed.as_deref())
+                .unwrap_err();
+            assert!(matches!(err, CliError::Unclassified(_)), "{err:?}");
+            assert_eq!(
+                err.to_string(),
+                "run run-x was submitted without the requested profiles test, fast: the \
+                 deployment's backend predates per-run profiles; cancel it (`biffix runs cancel \
+                 run-x`), upgrade the backend, and submit again"
+            );
+        }
     }
 
     fn response(state: &str) -> SubmittedRun {

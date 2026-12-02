@@ -33,6 +33,8 @@
     highlight?: string | null;
     /** Where a CSV import's column mapping is remembered (the pipeline's param); none: not kept. */
     memoryKey?: string | null;
+    /** The id of what describes the sheet (its profile note), for `aria-describedby`. */
+    describedBy?: string;
   }
   let {
     name,
@@ -43,6 +45,7 @@
     showErrors = false,
     highlight = null,
     memoryKey = null,
+    describedBy,
   }: Props = $props();
 
   const sheet = new SheetState({
@@ -123,6 +126,7 @@
   tabindex="-1"
   role="group"
   aria-labelledby={`${name}-label`}
+  aria-describedby={describedBy}
 >
   <div class="toolbar">
     <div class="menu-wrap" bind:this={menuWrap}>

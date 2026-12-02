@@ -34,6 +34,7 @@ import {
   validateForm,
   valuesFromExample,
 } from './form';
+import { providedBy } from './profiles';
 import { NO_CHOICE, REFERENCE_FIELD } from './referenceChoice';
 
 const field = (name: string, extra: Partial<FormField> = {}): FormField => ({
@@ -234,6 +235,10 @@ describe('params YAML', () => {
         '# Not included: the secret `token`; add --param token=… to the command.\n' +
         'a: 1\n',
     );
+    // Further notes, each a comment line after the command.
+    expect(paramsYaml('abc:def', {}, { notes: ['First.', 'Second.'] })).toBe(
+      '# biffix runs submit abc:def --params params.yaml\n# First.\n# Second.\n{}\n',
+    );
     // The run's name, experiment and images too: what the launch would send.
     expect(
       paramsCommand('abc:def', {
@@ -390,6 +395,7 @@ describe('launch', () => {
     from: null,
     retention: 'default',
     experiment: null,
+    profiles: [],
   };
   const request = (over: Partial<LaunchRequestInputs> = {}) =>
     launchRequest({ ...inputs, ...over });
@@ -847,5 +853,139 @@ describe('a saved draft', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('Nextflow profiles', () => {
+  const profiled: FormSchema = {
+    warnings: [],
+    fields: [
+      field('input', { widget: 's3_file', required: true, is_path_input: true }),
+      field('genome', { required: true }),
+      field('mode'),
+    ],
+    profiles: {
+      default: ['biffix'],
+      allowed: ['test', 'fast'],
+      provides: { biffix: ['mode'], test: ['input', 'genome'], fast: ['genome'] },
+    },
+  };
+  const parts = (values: Record<string, unknown>, profiles: string[]) =>
+    launchParts({
+      schema: profiled,
+      engine: 'nextflow',
+      values,
+      tables: {},
+      sheetModes: {},
+      reference: NO_CHOICE,
+      bundle: null,
+      profiles,
+    });
+
+  const src = (defaults: string[], chosen: string[]) => ({ defaults, chosen });
+  it('provided field not sent when unset', () => {
+    // Left out (a blank box is not sent either), a provided required field is given by its
+    // profile; without the profile, both are required.
+    const p = parts({ genome: '  ' }, ['test']);
+    expect(p.params).toEqual({});
+    expect(p.errors).toEqual([]);
+    expect(parts({}, []).errors.map((e) => e.field)).toEqual(['input', 'genome']);
+  });
+
+  it('user override is sent', () => {
+    const p = parts({ input: 's3://b/mine.fq', genome: 'hg38' }, ['test']);
+    expect(p.params).toEqual({ input: 's3://b/mine.fq', genome: 'hg38' });
+    expect(p.errors).toEqual([]);
+  });
+
+  it('sends the chosen profiles only for a version that has profiles', () => {
+    const req = (s: FormSchema, profiles: string[]) =>
+      launchRequest({
+        workflowId: 'v',
+        engine: 'nextflow',
+        schema: s,
+        parts: { params: {}, rowFields: [] },
+        runName: '',
+        tables: {},
+        reference: NO_CHOICE,
+        from: null,
+        retention: 'default',
+        experiment: null,
+        profiles,
+      });
+    expect(req(profiled, ['test']).profiles).toEqual(['test']);
+    expect(req(profiled, []).profiles).toEqual([]);
+    expect(req(schema, ['test'])).not.toHaveProperty('profiles');
+  });
+
+  const prior = { run_id: 'run-1', engine: 'nextflow', params: {} };
+  for (const resume of [false, true]) {
+    it(`prefillFromRun restores requested_profiles (resume: ${resume})`, () => {
+      // In the order the run requested them (passed to Nextflow so); a default is applied anyway,
+      // so it is not a choice.
+      const p = prefillFromRun(
+        { ...prior, requested_profiles: ['fast', 'biffix', 'test'] },
+        profiled,
+        resume,
+      );
+      expect(p.profiles).toEqual(['fast', 'test']);
+      expect(p.profilesNote).toBeNull();
+      expect(
+        prefillFromRun({ ...prior, requested_profiles: [] }, profiled, resume).profiles,
+      ).toEqual([]);
+    });
+
+    it(`prefillFromRun with null profiles chooses none (resume: ${resume})`, () => {
+      for (const requested of [null, undefined]) {
+        const p = prefillFromRun({ ...prior, requested_profiles: requested }, profiled, resume);
+        expect(p.profiles).toEqual([]);
+        expect(p.profilesNote).toMatch(/profiles couldn't be read/);
+      }
+      // A version without profiles has nothing to say.
+      const plain = prefillFromRun({ ...prior, requested_profiles: null }, schema, resume);
+      expect([plain.profiles, plain.profilesNote]).toEqual([[], null]);
+    });
+  }
+
+  it('prefillFromRun says which prior profiles this version no longer offers', () => {
+    // An anchor from before the server dropped repeats may name a removed profile twice.
+    const p = prefillFromRun(
+      { ...prior, requested_profiles: ['test', 'gone', 'gone'] },
+      profiled,
+      false,
+    );
+    expect(p.profiles).toEqual(['test']);
+    // Plain text: the banner shows it as is.
+    expect(p.profilesNote).toBe(
+      "This version doesn't offer the profile gone, which the earlier run used.",
+    );
+  });
+
+  it("never names outdir: biffix fills it, so a profile's never applies", () => {
+    const withOutdir: FormSchema = {
+      ...profiled,
+      fields: [...profiled.fields, field('outdir', { widget: 's3_dir', is_output: true })],
+      profiles: { default: ['biffix'], provides: { biffix: ['outdir', 'mode'] } },
+    };
+    expect(providedBy(withOutdir, [])).toEqual(new Map([['mode', src(['biffix'], [])]]));
+    expect(
+      launchParts({
+        schema: withOutdir,
+        engine: 'nextflow',
+        values: {},
+        tables: {},
+        sheetModes: {},
+        reference: NO_CHOICE,
+        bundle: null,
+        profiles: [],
+      }).provided.has('outdir'),
+    ).toBe(false);
+  });
+
+  it('the CLI command names the chosen profiles', () => {
+    expect(paramsCommand('v', { profiles: ['test', 'fast'] })).toBe(
+      'biffix runs submit v --params params.yaml --engine-profile test,fast',
+    );
+    expect(paramsCommand('v', { profiles: [] })).toBe('biffix runs submit v --params params.yaml');
   });
 });

@@ -11,6 +11,7 @@
   import { parseSchema } from '#lib/workflows/schema.js';
   import {
     allSettings,
+    paramsFileProfiles,
     s3Uris,
     settingCount,
     sharesOriginFolder,
@@ -73,6 +74,7 @@
     const yaml = paramsYaml(run.workflow ?? 'VERSION', asRecord(run.params), {
       reference: bundle,
       retention: run.engine === 'nextflow' ? asRetention(run.retention) : null,
+      ...paramsFileProfiles(run, schema),
     });
     saveBlob(new Blob([yaml], { type: 'application/x-yaml' }), 'params.yaml');
   }

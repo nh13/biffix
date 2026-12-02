@@ -5,8 +5,10 @@
   import type { FormField } from '#lib/workflows/schema.js';
   import FieldInput from '../FieldInput.svelte';
   import HelpPanel from '../HelpPanel.svelte';
+  import ProfileNote from '../ProfileNote.svelte';
   import SamplesheetBuilder from './SamplesheetBuilder.svelte';
   import { helpOf, labelOf } from '../form';
+  import { profileNote, type ProfileSource } from '../profiles';
   import type { SheetRow } from './sheet';
 
   interface Props {
@@ -25,6 +27,10 @@
     highlight?: string | null;
     /** Where a CSV import's column mapping is remembered. */
     memoryKey?: string | null;
+    /** The run's profiles that set this param (`null`: none do). */
+    providedBy?: ProfileSource | null;
+    /** A chosen profile clears this param (`FieldInput`'s `cleared`). */
+    cleared?: boolean;
   }
   let {
     field,
@@ -39,13 +45,19 @@
     ontouch,
     highlight = null,
     memoryKey = null,
+    providedBy = null,
+    cleared = false,
   }: Props = $props();
+  // Built as rows, the sheet is sent once it has any (`launchParts`); with none, a profile gives it.
+  const note = $derived(profileNote(rows.length > 0 ? rows : undefined, providedBy));
+  // A required sheet a profile sets is not missing: it shows no required mark while it is.
+  const requiredMark = $derived(field.required && note !== 'set');
   const help = $derived(helpOf(field));
   let helpOpen = $state(false);
 </script>
 
 {#if mode === 'path'}
-  <FieldInput {field} {value} onchange={onvalue} {error} {ontouch} />
+  <FieldInput {field} {value} onchange={onvalue} {error} {ontouch} {providedBy} {cleared} />
   <button class="switch-mode" onclick={() => onmode('rows')}
     >Build the samplesheet from files instead</button
   >
@@ -53,8 +65,7 @@
   <div class="sheet-field">
     <div class="label-row">
       <span class="label" id={`${field.name}-label`}
-        >{labelOf(field)}{#if field.required}<span class="req" aria-hidden="true">*</span
-          >{/if}</span
+        >{labelOf(field)}{#if requiredMark}<span class="req" aria-hidden="true">*</span>{/if}</span
       >
       {#if help}
         <button
@@ -75,6 +86,12 @@
         >Use an existing samplesheet file</button
       >
     </div>
+    {#if note}
+      <ProfileNote id={`field-${field.name}-profile`} {note} providedBy={providedBy!}
+        >{#if note === 'set'}· add rows to use your own samples instead{:else}· remove the rows to
+          use the profile's{/if}</ProfileNote
+      >
+    {/if}
     {#if field.description}<p class="desc">{field.description}</p>{/if}
     {#if help && helpOpen}<HelpPanel id={`field-${field.name}-help`} {help} />{/if}
     <SamplesheetBuilder
@@ -89,6 +106,7 @@
       {showErrors}
       {highlight}
       {memoryKey}
+      describedBy={note ? `field-${field.name}-profile` : undefined}
     />
     {#if error}<p class="error">{error}</p>{/if}
   </div>

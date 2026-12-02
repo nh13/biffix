@@ -9,6 +9,11 @@
 //! would record (the checkout's root when it cannot be resolved), once per profile set
 //! `biffix.yaml` `profiles:` declares (the defaults, then the defaults plus each allowed name),
 //! plus one with exactly a `-profile` given after `--`, and takes the union of what they find.
+//! When a form field has a `show_if` or a prefill, the params each declared profile sets are
+//! worked out as `register` records them (with declared defaults, from one more `nextflow config`
+//! under no profile; a failure there only warns): a `show_if` that reads one is warned of, as
+//! `register` warns, and a prefill for one too, which `register` refuses. The `-profile` after
+//! `--` is checked for images and plugins only.
 //! Without `profiles:`, a failing `nextflow config` is a warning, and leaves `plugins:` as it is;
 //! with them, a `nextflow` that is missing or fails under any set is an error naming its
 //! `-profile`.
@@ -63,8 +68,9 @@ pub(crate) fn inspect(opts: InspectOpts) -> CliResult<()> {
         }
         (Engine::Snakemake, _) => nf_plugins::nextflow_target(None),
     };
+    let nextflow_target = nextflow_target.as_str();
     let scan = match engine {
-        Engine::Nextflow => nextflow_inspect(root, &nextflow_target, &opts.nextflow_args, &passes)?,
+        Engine::Nextflow => nextflow_inspect(root, nextflow_target, &opts.nextflow_args, &passes)?,
         Engine::Snakemake => {
             if !opts.nextflow_args.is_empty() {
                 return Err(CliError::InvalidInput(
@@ -80,16 +86,21 @@ pub(crate) fn inspect(opts: InspectOpts) -> CliResult<()> {
     report(&scan, &added, opts.write);
     // The pipeline's own plugins, as `plugins:` would list them. Not reading them is only a
     // warning (the images found are still reported and written), unless under a declared profile.
+    // With declared profiles, each set's params too, for the `show_if` warning below.
+    let mut set_params = Vec::new();
     let detection = match engine {
         Engine::Nextflow => Some(
             match nf_plugins::detect(
                 root,
-                &nextflow_target,
+                nextflow_target,
                 &opts.nextflow_args,
                 manifest.engine_version.as_deref(),
                 &passes,
             ) {
-                Ok(p) => Ok(p),
+                Ok((p, params)) => {
+                    set_params = params;
+                    Ok(p)
+                }
                 Err(NextflowError::Required(e)) => return Err(e),
                 Err(e) => Err(e.into_cli().to_string()),
             },
@@ -129,7 +140,31 @@ pub(crate) fn inspect(opts: InspectOpts) -> CliResult<()> {
     // warned about. A form that cannot be read (`register` would refuse it) is only a warning here.
     let manifest_path = root.join("biffix.yaml");
     match crate::local::form::derive_form_schema(root, &manifest_path, &manifest, engine, None) {
-        Ok(form) => crate::local::form::warn_undocumented_params(&form),
+        Ok(mut form) => {
+            crate::local::form::warn_undocumented_params(&form);
+            // What each declared profile provides, as `register` records it, only for what reads
+            // it here: a `show_if` (warned of, as `register` warns) and a prefill (which
+            // `register` refuses, warned of here).
+            let reads_provides =
+                form.fields.iter().any(|f| !f.show_if.is_empty() || f.prefill.is_some());
+            if form.profiles.is_some() && reads_provides {
+                crate::local::profile_params::fill_provides(
+                    root,
+                    nextflow_target,
+                    &mut form,
+                    &set_params,
+                );
+                crate::local::form::warn_show_if_provided(&form);
+                if let Some(Err(e)) =
+                    form.profiles.as_ref().map(|p| p.validate(engine, &form.fields))
+                {
+                    teprintln!(
+                        "[biffix] warning: register will refuse this: {}",
+                        crate::local::form::profiles_refusal(&e)
+                    );
+                }
+            }
+        }
         Err(e) => teprintln!("[biffix] warning: cannot read the launch form: {e}"),
     }
     let written = opts.write && !added.is_empty();

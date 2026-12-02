@@ -14,6 +14,7 @@ import {
   type Layout,
   type Problem,
 } from './form';
+import { profileSourceText, type ProfileSource } from './profiles';
 import {
   bundleParams,
   fillsOf,
@@ -193,7 +194,12 @@ export function sampleNames(
  * One line of the Review step's *Samples* card: a sheet built as rows (how many samples, the first
  * few), or a param given as a value (an input file or folder, or a samplesheet file's path).
  */
-export type ReviewSampleLine = { name: string; label: string } & (
+export type ReviewSampleLine = {
+  name: string;
+  label: string;
+  /** Who gives the param when the launch leaves it unset (`profile umi_test`); else absent. */
+  setBy?: string;
+} & (
   | { kind: 'rows'; count: number; first: string[]; more: number }
   | { kind: 'value'; value: string | null; sheetFile: boolean }
 );
@@ -206,7 +212,9 @@ function reviewText(v: unknown): string | null {
 
 /**
  * The *Samples* card's lines: one for each of *Add samples*' `fields`, from each samplesheet's mode
- * (`sheetModes`; rows unless `'path'`), its rows (`tables`) and the params the form sends.
+ * (`sheetModes`; rows unless `'path'`), its rows (`tables`) and the params the form sends. A line
+ * the launch leaves unset (no rows, no value) that one of the run's profiles sets (`provided`)
+ * names them (`setBy`), rather than reading as missing.
  */
 export function reviewSampleLines(
   fields: readonly FormField[],
@@ -214,27 +222,37 @@ export function reviewSampleLines(
     sheetModes,
     tables,
     params,
+    provided = new Map(),
   }: {
     sheetModes: Readonly<Record<string, 'rows' | 'path'>>;
     tables: Readonly<Record<string, SheetRow[]>>;
     params: Record<string, unknown>;
+    provided?: ReadonlyMap<string, ProfileSource>;
   },
 ): ReviewSampleLine[] {
+  const setBy = (f: FormField) => {
+    const src = provided.get(f.name);
+    return src ? { setBy: profileSourceText(src) } : {};
+  };
   return fields.map((f): ReviewSampleLine => {
-    if (f.widget === 'samplesheet' && f.samplesheet && sheetModes[f.name] !== 'path')
+    if (f.widget === 'samplesheet' && f.samplesheet && sheetModes[f.name] !== 'path') {
+      const rows = tables[f.name] ?? [];
       return {
         kind: 'rows',
         name: f.name,
         label: labelOf(f),
-        ...sampleNames(f.samplesheet, tables[f.name] ?? []),
+        ...sampleNames(f.samplesheet, rows),
+        ...(rows.length === 0 ? setBy(f) : {}),
       };
-    const v = params[f.name];
+    }
+    const value = reviewText(params[f.name]);
     return {
       kind: 'value',
       name: f.name,
       label: labelOf(f),
-      value: reviewText(v),
+      value,
       sheetFile: f.widget === 'samplesheet',
+      ...(value === null ? setBy(f) : {}),
     };
   });
 }
@@ -245,14 +263,16 @@ export interface ReviewReference {
   label: string;
   name: string;
   detail: string;
-  files: { name: string; label: string; value: string | null }[];
+  /** A file the launch leaves unset that one of the run's profiles sets names them (`setBy`). */
+  files: { name: string; label: string; value: string | null; setBy?: string }[];
 }
 
 /**
  * The reference card for a form with a reference dropdown (`null` without one): the chosen bundle
  * (`bundle`, once loaded), or, for *Use my own files*, each param the bundle would fill (looked up
  * in `byName`, the schema's fields by name) in fill order, except those a failing `show_if` hides
- * (`inactive`).
+ * (`inactive`). An unset file one of the run's profiles sets (`provided`) names them, as
+ * `reviewSampleLines` does.
  */
 export function reviewReference(
   schema: FormSchema,
@@ -262,12 +282,14 @@ export function reviewReference(
     bundle,
     inactive,
     params,
+    provided = new Map(),
   }: {
     byName: ReadonlyMap<string, FormField>;
     choice: RefChoice;
     bundle: ReferenceBundle | null;
     inactive: ReadonlySet<string>;
     params: Record<string, unknown>;
+    provided?: ReadonlyMap<string, ProfileSource>;
   },
 ): ReviewReference | null {
   const refs = schema.references;
@@ -286,11 +308,16 @@ export function reviewReference(
   const files = Object.keys(refs.fill)
     .map((p) => byName.get(p))
     .filter((f): f is FormField => !!f && !inactive.has(f.name))
-    .map((f) => ({
-      name: f.name,
-      label: labelOf(f),
-      value: reviewText(params[f.name]),
-    }));
+    .map((f) => {
+      const value = reviewText(params[f.name]);
+      const src = value === null ? provided.get(f.name) : undefined;
+      return {
+        name: f.name,
+        label: labelOf(f),
+        value,
+        ...(src ? { setBy: profileSourceText(src) } : {}),
+      };
+    });
   return { label, name: 'Your own files', detail: '', files };
 }
 
