@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.0] - 2026-12-02
+
+### Features
+
+- Apply a version's default Nextflow profiles ([#121](https://github.com/nh13/biffix/pull/121))
+- Choose Nextflow profiles per run ([#122](https://github.com/nh13/biffix/pull/122))
+
+
 ## [0.6.1] - 2026-11-29
 
 ### Bug Fixes
