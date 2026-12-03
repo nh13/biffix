@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.0] - 2026-12-03
+
+### Bug Fixes
+
+- Count a legacy job's start-unknown executions unless its line covers them ([#128](https://github.com/nh13/biffix/pull/128))
+
+### Features
+
+- Show AWS Batch executions whose cost could not be estimated ([#124](https://github.com/nh13/biffix/pull/124))
+- Keep a single-job pipeline's own executor.cpus ([#126](https://github.com/nh13/biffix/pull/126))
+
+
 ## [0.7.0] - 2026-12-02
 
 ### Features
