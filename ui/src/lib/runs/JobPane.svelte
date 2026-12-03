@@ -10,11 +10,13 @@
     hostCapacityLabel,
     hostLabel,
     requestedLabel,
+    taskExecutionsNote,
     terminationLabel,
     verdictLabel,
   } from '#lib/runs/attempts.js';
   import { isLiveRun } from '#lib/runs/runState.js';
   import TaskPanel from '#lib/runs/TaskPanel.svelte';
+  import { taskRevision } from '#lib/runs/attemptsLoader.svelte.js';
   import RunOutputs from '#lib/runs/RunOutputs.svelte';
   import { runMayHaveOutputs } from '#lib/runs/runNav.js';
 
@@ -47,6 +49,7 @@
   const host = $derived(hostLabel(task.host));
   const capacity = $derived(capacityLabel(task.host));
   const verdict = $derived(verdictLabel(task));
+  const runs = $derived(taskExecutionsNote(task));
 </script>
 
 <aside class="pane" aria-label={`Job ${task.task_key}`}>
@@ -65,6 +68,11 @@
         >
         {#if task.exit_code != null}<span class:nonzero={task.exit_code !== 0} class="muted"
             >exit {task.exit_code}</span
+          >{/if}
+        {#if runs}<span
+            class="muted"
+            title="How many times AWS Batch ran this attempt on a host, and how many of those lost their host; its time includes any lost run and any wait for a new host"
+            >{runs}</span
           >{/if}
       </div>
       <div class="facts">
@@ -140,6 +148,9 @@
           taskKey={task.task_key}
           attempts={task.attempts}
           active={task.state === 'running'}
+          executions={task.executions ?? 0}
+          lostExecutions={task.lost_executions ?? 0}
+          revision={taskRevision(task)}
         />
       {:else}
         <p class="muted">

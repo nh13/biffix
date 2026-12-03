@@ -737,15 +737,19 @@ A run's page has tabs:
 
 - **Overview**: state, timing, failure summary, latest outputs and reports.
 - **Graph**: the task graph, from the engine's own DAG.
-- **Jobs**: every AWS Batch job and attempt, with exit code, status reason, instance and log. A
-  spot reclaim shows as another attempt of the same task.
+- **Jobs**: every AWS Batch job and attempt, with exit code, status reason, instance and log. When
+  an attempt loses its host (a spot reclaim, or a host lost otherwise), AWS Batch may run it again
+  on another: the job's pane lists the attempt's runs on a host, each with its host, time, why it
+  ended and cost, and shows any run's own log, and says when Batch is waiting for a new host. The
+  attempt's time includes any lost run and any wait for a new host. The run's header counts what
+  it lost that way (`1 execution lost (1 spot reclaim), 11 min lost`).
 - **Outputs**: the files the run wrote, with viewers for tables, text, images, PDFs, HTML reports,
   FastQC results, and BAM/CRAM files in a genome browser.
 - **Reports**: the reports the workflow declared, plus the run's MultiQC report and per-sample
   FastQC results when present. MultiQC's general statistics are also drawn as a sortable table
   with MultiQC's pass, warn and fail marks.
 - **Coordinator**: the coordinator job's own log (the engine's output).
-- **Cost**: estimated cost per job and in total.
+- **Cost**: estimated cost per job and in total, and how much of it was lost with a host.
 - **Parameters**: the parameters the run was launched with (secrets redacted).
 
 The **Provenance** button downloads the run as a Workflow Run RO-Crate; see

@@ -38,6 +38,7 @@ describe('attemptStory', () => {
         where: 'on a low-cost (spot) machine',
         memory: 'with 8.0 GiB of memory',
         outcome: 'AWS took the machine back after 40 min',
+        restarted: null,
         retried: true,
         tone: 'bad',
       },
@@ -47,6 +48,7 @@ describe('attemptStory', () => {
         where: 'on a standard (on-demand) machine',
         memory: 'with 16 GiB of memory',
         outcome: 'ran out of memory after 1 h 10 min',
+        restarted: null,
         retried: false,
         tone: 'bad',
       },
@@ -118,6 +120,69 @@ describe('attemptStory', () => {
       ['no result reported (the analysis ended)', 'bad'],
       ['no result reported (the analysis ended)', 'bad'],
     ]);
+  });
+
+  it("says when AWS took a try's machine back and it started over on another", () => {
+    const run = (ordinal: number, interruption?: string) => ({
+      execution_id: `x${ordinal}`,
+      ordinal,
+      ended: true,
+      final_execution: false,
+      interruption,
+    });
+    const [once] = attemptStory([
+      attempt({
+        state: 'failed',
+        termination_category: 'oom',
+        executions: [run(1, 'spot_reclaimed'), run(2)],
+      }),
+    ]);
+    expect(once.restarted).toBe('AWS took its machine back once and it started over on another');
+    expect(tryText(once)).toBe(
+      'Try 1 · AWS took its machine back once and it started over on another · ran out of memory',
+    );
+    const [twice] = attemptStory([
+      attempt({
+        state: 'succeeded',
+        executions: [run(1, 'spot_reclaimed'), run(2, 'host_lost'), run(3)],
+      }),
+    ]);
+    // A host lost otherwise than to a spot reclaim, or a value the UI does not know, is not AWS
+    // taking the machine back.
+    expect(twice.restarted).toBe('its machine was lost twice and it started over on another');
+    const [notSpot] = attemptStory([
+      attempt({ state: 'succeeded', executions: [run(1, 'host_lost'), run(2)] }),
+    ]);
+    expect(notSpot.restarted).toBe('its machine was lost once and it started over on another');
+    const [unknown] = attemptStory([
+      attempt({ state: 'succeeded', executions: [run(1, 'something_new'), run(2)] }),
+    ]);
+    expect(unknown.restarted).toBe('its machine was lost once and it started over on another');
+    const [spotTwice] = attemptStory([
+      attempt({
+        state: 'succeeded',
+        executions: [run(1, 'spot_reclaimed'), run(2, 'spot_reclaimed'), run(3)],
+      }),
+    ]);
+    expect(spotTwice.restarted).toBe(
+      'AWS took its machine back twice and it started over on another',
+    );
+    // A last run that lost its host is how the try ended, not a restart.
+    const [last] = attemptStory([
+      attempt({
+        state: 'failed',
+        termination_category: 'spot',
+        executions: [run(1, 'spot_reclaimed')],
+      }),
+    ]);
+    expect(last.restarted).toBeNull();
+    expect(last.outcome).toBe('AWS took the machine back');
+  });
+
+  it('says a try is waiting for a new machine while AWS finds one', () => {
+    const [line] = attemptStory([attempt({ state: 'running', awaiting_host: true })]);
+    expect(line.outcome).toBe('waiting for a new machine');
+    expect(line.tone).toBe('live');
   });
 
   it('leaves out what it does not know', () => {
