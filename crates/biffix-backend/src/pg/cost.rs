@@ -102,7 +102,10 @@ fn pricing_window_start() -> i64 {
 /// [`pending_jobs_from`]), with `$2` the pricing window's start. A job pending for more than one
 /// reason counts once.
 fn pending_jobs_sql() -> String {
-    format!("SELECT COUNT(*) AS pending FROM ({}) p", pending_jobs_from("$1", "$2").join(" UNION "))
+    format!(
+        "SELECT COUNT(*) AS pending FROM ({}) p",
+        pending_jobs_from("$1", "$2").all().join(" UNION ")
+    )
 }
 
 /// The number of the run (`$1`)'s executions the estimate leaves out because AWS has not reported
@@ -113,40 +116,42 @@ fn pending_jobs_sql() -> String {
 ///   run time, so nothing is left out;
 /// - one with a cost line (priced from a start the fold has since dropped, until the pricer drops
 ///   the line), so it is never both priced and counted;
-/// - one of a job priced the legacy way whose start is known (an attempt's `started_at`, or the
-///   coordinator's own start fact): that job's one line over its whole span covers the execution,
-///   once it is priced. A legacy job with no start gets no line, so its executions are counted.
+/// - one of a job priced the legacy way that has its line, or is pending ([`pending_jobs_from`],
+///   with `$2` the pricing window's start): the job's one line over its whole span covers the
+///   execution. A legacy job that never gets a line (no start, finished before the window, or on a
+///   host the pricer cannot price) leaves the execution out, so it is counted.
 fn start_unknown_executions_sql() -> String {
     use biffix_db::rules;
+    // The legacy parts only: a job priced per execution is pending for any execution it still
+    // owes a line, which says nothing about this one.
+    let PendingParts { attempts: pending_legacy, coordinator: pending_coordinator, .. } =
+        pending_jobs_from("$1", "$2");
     format!(
         "SELECT COUNT(*) FROM execution_projection x \
          WHERE x.run_id = $1 AND x.ended AND x.started_at IS NULL AND NOT {never_started} \
            AND NOT EXISTS (SELECT 1 FROM execution_cost sc \
                 WHERE sc.run_id = x.run_id AND sc.execution_id = x.execution_id) \
            AND ({by_execution} \
-                OR NOT (EXISTS (SELECT 1 FROM attempt_projection sa \
-                          WHERE sa.run_id = x.run_id AND sa.batch_job_id = x.batch_job_id \
-                            AND sa.started_at IS NOT NULL) \
-                        OR (x.role = '{coordinator}' AND EXISTS \
-                          (SELECT 1 FROM ({coordinator_window}) sw WHERE sw.started IS NOT NULL))))",
+                OR NOT (EXISTS (SELECT 1 FROM attempt_cost sc \
+                          WHERE sc.run_id = x.run_id AND sc.batch_job_id = x.batch_job_id) \
+                        OR x.batch_job_id IN ({pending_legacy}) \
+                        OR x.batch_job_id IN ({pending_coordinator})))",
         never_started = rules::never_started("x.status_reason"),
         by_execution = rules::prices_by_execution("x.run_id", "x.batch_job_id"),
-        coordinator = rules::JobRole::Coordinator.as_str(),
-        coordinator_window = rules::coordinator_window("x.batch_job_id"),
     )
 }
 
 /// Whether any of the run `run`'s jobs is pending ([`pending_jobs_from`], with `window` the pricing
 /// window's start): EXISTS stops at the first, where [`pending_jobs_sql`] counts them all.
 fn any_pending(run: &str, window: &str) -> String {
-    let parts = pending_jobs_from(run, window).map(|part| format!("EXISTS ({part})"));
+    let parts = pending_jobs_from(run, window).all().map(|part| format!("EXISTS ({part})"));
     format!("({})", parts.join(" OR "))
 }
 
 /// The run `run` (an SQL expression, never over an alias the parts use themselves: `a`, `ar`,
 /// `h`, `r`, `w`, `x`, `xr`, and the rules' `c`, `u`, `eh`, `ex`, `xc`, `xu`)'s jobs not priced yet
-/// that the pricer still can price, as three queries of their job ids (its task attempts, its
-/// coordinator, its executions; one job can be in more than one):
+/// that the pricer still can price, as three queries of their job ids ([`PendingParts`]; one job
+/// can be in more than one):
 /// - a job that is not finished yet, or has an execution that has not ended, while its run has
 ///   not ended,
 /// - a job with an execution the pricer still owes a line
@@ -162,7 +167,7 @@ fn any_pending(run: &str, window: &str) -> String {
 /// The coordinator's legacy run time is judged from its own Batch facts, by the window the pricer
 /// prices it from ([`biffix_db::rules::coordinator_window`]), so one whose terminal never reached
 /// the log (which the pricer can never price) is not pending once its run has ended.
-fn pending_jobs_from(run: &str, window: &str) -> [String; 3] {
+fn pending_jobs_from(run: &str, window: &str) -> PendingParts {
     use biffix_core::state::AttemptState;
     use biffix_db::rules;
     // Enum-derived literals (no user input), so inlining them is injection-safe.
@@ -214,7 +219,24 @@ fn pending_jobs_from(run: &str, window: &str) -> [String; 3] {
          WHERE x.run_id = {run} \
            AND ({execution_to_price} OR (NOT x.ended AND xr.state NOT IN ({ended_run})))"
     );
-    [attempts, coordinator, executions]
+    PendingParts { attempts, coordinator, executions }
+}
+
+/// The three queries of [`pending_jobs_from`], each of job ids.
+struct PendingParts {
+    /// The run's task attempts that are pending.
+    attempts: String,
+    /// Its coordinator, when pending.
+    coordinator: String,
+    /// Its jobs with an execution still to price.
+    executions: String,
+}
+
+impl PendingParts {
+    /// All three, for a caller that asks whether a job is pending for any reason.
+    fn all(self) -> [String; 3] {
+        [self.attempts, self.coordinator, self.executions]
+    }
 }
 
 /// Which past runs a basis query reads (see [`basis_sql`]).

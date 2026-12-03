@@ -649,7 +649,7 @@ pub struct RunCost {
     /// no run time to price. One whose start arrives later is no longer counted, and can be priced
     /// on a later reconcile tick. Not counted: an execution whose container never started (it had
     /// no run time), one that already has a cost line, and one of a job priced as one line over its
-    /// whole span whose start is known, which covers it. Omitted at 0.
+    /// whole span, while that job has its line or is pending, as the line covers it. Omitted at 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub start_unknown_executions: i64,
     /// The part of `estimated_usd` spent on executions that lost their host (a spot reclaim or a

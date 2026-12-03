@@ -780,9 +780,11 @@ async fn a_runs_cost_counts_executions_priced_and_cost_lost_with_a_host() {
 }
 
 /// A run's cost counts the executions it leaves out because AWS has not reported when they started:
-/// those of a job priced per execution, and those of a legacy job whose start is unknown too (it
-/// gets no line). Not counted: a container that never started, an execution that has a cost line,
-/// one of a legacy job with a known start (its line covers it), and another run's.
+/// those of a job priced per execution, and those of a legacy job that never gets a line (its start
+/// unknown too, or finished before the pricing window). Not counted: a container that never
+/// started, an execution that has a cost line, one of a legacy job or coordinator that has its line
+/// or is pending (its line covers it), and another run's. A legacy job on a host of unknown type
+/// never gets a line, so its executions are counted.
 #[tokio::test]
 #[ignore = "requires --features pg + the Postgres harness"]
 async fn a_runs_cost_counts_the_executions_it_leaves_out_for_want_of_a_start() {
@@ -796,16 +798,20 @@ async fn a_runs_cost_counts_the_executions_it_leaves_out_for_want_of_a_start() {
             "INSERT INTO run_projection (run_id, state, coordinator_job_id) VALUES \
                ('r', 'succeeded', 'coord'), ('other', 'succeeded', NULL), \
                ('bare', 'succeeded', NULL)",
-            // j-legacy-known's attempt has a start (its legacy line covers x6); j-legacy-lost's
-            // has none, so it never gets a line.
+            // j-legacy-known has its legacy line (it covers x6); j-legacy-lost's attempt has no
+            // start, so it never gets a line; j-legacy-pending finished in the pricing window, so
+            // it is pending (its line will cover x8); j-legacy-old finished before the window, so
+            // it never gets a line though its start is known.
             "INSERT INTO attempt_projection (run_id, batch_job_id, task_key, attempt, state, \
                instance_id, started_at, finished_at) VALUES \
                ('r','j-legacy-known','k1',1,'succeeded','ci-1',5,40), \
-               ('r','j-legacy-lost','k2',1,'succeeded','ci-1',NULL,40)",
+               ('r','j-legacy-lost','k2',1,'succeeded','ci-1',NULL,40), \
+               ('r','j-legacy-pending','k3',1,'succeeded','ci-1',5,4102444800000000), \
+               ('r','j-legacy-old','k4',1,'succeeded','ci-1',5,40)",
             // (execution, job, role, start, reason). j-exec ran x1 and x2..x4 ended with no start:
             // x2 counts, x3's container never started, x4 has a (stale) line. x5 is a legacy job's
-            // with no start anywhere; x6 a legacy job's with a known start; x7 the coordinator's,
-            // whose own start fact is known. y1 is another run's; z1 a run with nothing priced.
+            // with no start anywhere; x6, x8 and x9 the other legacy jobs'; x7 the coordinator's,
+            // which has its line. y1 is another run's; z1 a run with nothing priced.
             "INSERT INTO execution_projection (run_id, execution_id, batch_job_id, role, ordinal, \
                is_final, ended, instance_id, started_at, stopped_at, status_reason) VALUES \
                ('r','x1','j-exec','task',1,false,true,'ci-1',10,20,NULL), \
@@ -816,6 +822,8 @@ async fn a_runs_cost_counts_the_executions_it_leaves_out_for_want_of_a_start() {
                ('r','x5','j-legacy-lost','task',1,true,true,'ci-1',NULL,40,NULL), \
                ('r','x6','j-legacy-known','task',1,true,true,'ci-1',NULL,40,NULL), \
                ('r','x7','coord','coordinator',1,true,true,'ci-1',NULL,40,NULL), \
+               ('r','x8','j-legacy-pending','task',1,true,true,'ci-1',NULL,40,NULL), \
+               ('r','x9','j-legacy-old','task',1,true,true,'ci-1',NULL,40,NULL), \
                ('other','y1','j-y','task',1,true,true,'ci-1',NULL,40,NULL), \
                ('bare','z1','j-z','task',1,true,true,'ci-1',NULL,40,NULL)",
             "INSERT INTO execution_cost (run_id, execution_id, batch_job_id, role, instance_type, \
@@ -823,9 +831,10 @@ async fn a_runs_cost_counts_the_executions_it_leaves_out_for_want_of_a_start() {
                started_at, stopped_at) VALUES \
                ('r','x1','j-exec','task','c6a.4xlarge',1,1,'on_demand',1,0,'ci-1',10,20), \
                ('r','x4','j-exec','task','c6a.4xlarge',1,1,'on_demand',1,0,'ci-1',15,40)",
-            "INSERT INTO run_events (dedup_key, ts_micros, source, kind, batch_job_id, \
-               schema_version, payload) VALUES \
-               ('aws:coord:task_started', 5, 'aws-batch', 'task_started', 'coord', 1, '{}')",
+            "INSERT INTO attempt_cost (run_id, batch_job_id, role, instance_type, hours, \
+               price_per_hour, price_source, compute_usd, ebs_usd) VALUES \
+               ('r','j-legacy-known','task','c6a.4xlarge',1,1,'on_demand',1,0), \
+               ('r','coord','coordinator','c6a.4xlarge',1,1,'on_demand',1,0)",
         ],
     )
     .await;
@@ -836,14 +845,50 @@ async fn a_runs_cost_counts_the_executions_it_leaves_out_for_want_of_a_start() {
             store.get_run(&RunId::new(run)).await.unwrap().cost.map(|c| c.start_unknown_executions)
         }
     };
-    // x2 and x5.
-    assert_eq!(counted("r").await, Some(2));
+    // x2, x5 and x9.
+    assert_eq!(counted("r").await, Some(3));
     // Executions left out make no cost on their own: nothing of 'bare' is priced or pending.
     assert_eq!(counted("bare").await, None);
     // Once x2's start is folded in, it is to be priced, not left out.
     exec_all(&pool, &["UPDATE execution_projection SET started_at = 25 WHERE execution_id = 'x2'"])
         .await;
-    assert_eq!(counted("r").await, Some(1));
+    assert_eq!(counted("r").await, Some(2));
+
+    // Run 'p': its coordinator has no line but is pending (a start and an in-window terminal on a
+    // known host), so its execution px1 is not counted; j-p-untyped ran on a host of unknown type,
+    // so it never gets a line and px2 is counted. j-p-priced gives the run a cost either way.
+    exec_all(
+        &pool,
+        &[
+            "INSERT INTO host_registry (container_instance_id, ec2_instance_id, cluster_arn, \
+               instance_type, detail_version, raw_detail, first_seen_at) VALUES \
+               ('ci-untyped', 'i-2', 'c', NULL, 1, '{}'::jsonb, 1)",
+            "INSERT INTO run_projection (run_id, state, coordinator_job_id, coordinator_host_id) \
+               VALUES ('p', 'succeeded', 'pcoord', 'ci-1')",
+            "INSERT INTO attempt_projection (run_id, batch_job_id, task_key, attempt, state, \
+               instance_id, started_at, finished_at) VALUES \
+               ('p','j-p-untyped','k1',1,'succeeded','ci-untyped',5,4102444800000000), \
+               ('p','j-p-priced','k2',1,'succeeded','ci-1',5,40)",
+            "INSERT INTO attempt_cost (run_id, batch_job_id, role, instance_type, hours, \
+               price_per_hour, price_source, compute_usd, ebs_usd) VALUES \
+               ('p','j-p-priced','task','c6a.4xlarge',1,1,'on_demand',1,0)",
+            "INSERT INTO execution_projection (run_id, execution_id, batch_job_id, role, ordinal, \
+               is_final, ended, instance_id, started_at, stopped_at, status_reason) VALUES \
+               ('p','px1','pcoord','coordinator',1,true,true,'ci-1',NULL,40,NULL), \
+               ('p','px2','j-p-untyped','task',1,true,true,'ci-untyped',NULL,40,NULL)",
+            "INSERT INTO run_events (dedup_key, ts_micros, source, kind, batch_job_id, \
+               schema_version, payload) VALUES \
+               ('aws:pcoord:task_started', 5, 'aws-batch', 'task_started', 'pcoord', 1, '{}'), \
+               ('aws:pcoord:task_succeeded', 4102444800000000, 'aws-batch', 'task_succeeded', \
+                 'pcoord', 1, '{}')",
+        ],
+    )
+    .await;
+    assert_eq!(counted("p").await, Some(1));
+    // With no terminal the pricer can never price the coordinator: not pending, so px1 is counted.
+    exec_all(&pool, &["DELETE FROM run_events WHERE dedup_key = 'aws:pcoord:task_succeeded'"])
+        .await;
+    assert_eq!(counted("p").await, Some(2));
 }
 
 /// `rules::never_started` in SQL says what the failure summary's test says: "Task failed to start",
