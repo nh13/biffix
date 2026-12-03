@@ -221,32 +221,59 @@ class BiffixObserverSpec extends Specification {
         process.get('executor') == 'local'
     }
 
-    def "single-job budgets clamp the merged local monitor allocation, preserving lower effective limits"() {
+    def "single-job budgets clamp the merged local monitor memory and keep the workflow's own CPUs"() {
         given:
         final config = [executor: executor]
         final originalQueueSize = executor.queueSize
 
         when:
-        BiffixObserver.forceLocalExecutor(config, [BIFFIX_EXECUTION: 'single_job',
-            BIFFIX_SINGLE_JOB_CPUS: '8', BIFFIX_SINGLE_JOB_TASK_MEMORY_MIB: '59392'])
+        final warning = BiffixObserver.clampLocalResources(config,
+            [BIFFIX_SINGLE_JOB_CPUS: '8', BIFFIX_SINGLE_JOB_TASK_MEMORY_MIB: '59392'])
         final effective = new ExecutorConfig(config.executor)
 
         then: 'the actual monitor sizing methods, not just generated defaults, see the bounded allocation'
+        (warning != null) == (wantCpus > 8)
         effective.getExecConfigProp('local', 'cpus', 0) == wantCpus
         (effective.getExecConfigProp('local', 'memory', 0) as MemoryUnit).toBytes() == wantMiB * 1024L * 1024L
         LocalPollingMonitor.configCpus(effective, 'local') == wantCpus
         LocalPollingMonitor.configMem(effective, 'local') == wantMiB * 1024L * 1024L
         config.executor.queueSize == originalQueueSize
 
-        where:
+        where: 'more CPUs than the host has are kept (tasks may request more in total than it has); memory never exceeds the task budget'
         executor                                                                                     || wantCpus | wantMiB
         [:]                                                                                          || 8        | 59392
-        [cpus: 96, memory: '96 GB']                                                                   || 8        | 59392
+        [cpus: 96, memory: '96 GB']                                                                   || 96       | 59392
         [cpus: 4, memory: '32 GB']                                                                    || 4        | 32768
-        [cpus: 4, memory: '32 GB', '$local': [cpus: 96, memory: '96 GB'], queueSize: 17]               || 8        | 59392
+        [cpus: 4, memory: '32 GB', '$local': [cpus: 96, memory: '96 GB'], queueSize: 17]               || 96       | 59392
         [cpus: 96, memory: '96 GB', '$local': [cpus: 2, memory: '16 GB']]                              || 2        | 16384
         [cpus: 4, memory: '32 GB', '$local': [cpus: 6]]                                                 || 6        | 32768
         [cpus: 0, memory: '96 GB', '$local': [cpus: 0]]                                                 || 8        | 59392
+        [cpus: 10, '$local': [cpus: 0]]                                                                 || 8        | 59392
+        [cpus: -1]                                                                                      || 8        | 59392
+    }
+
+    def "the oversubscription warning is given only for a pool above the host's vCPUs, in CPUs, not tasks"() {
+        expect:
+        BiffixObserver.oversubscribedWarning(37, 32) ==
+            "nf-biffix: the local executor's cpus (executor.cpus or executor.\$local.cpus) 37 exceed the host's 32 vCPUs; " +
+            'running tasks may request that many CPUs in total and share the cores'
+        BiffixObserver.oversubscribedWarning(32, 32) == null
+        BiffixObserver.oversubscribedWarning(4, 32) == null
+    }
+
+    def "the single-job path through forceLocalExecutor caps memory and keeps the workflow's CPUs"() {
+        given: 'the path onFlowCreate takes, with both budget variables set'
+        final config = [executor: [cpus: 37, memory: '96 GB']]
+
+        when:
+        BiffixObserver.forceLocalExecutor(config, [BIFFIX_EXECUTION: 'single_job',
+            BIFFIX_SINGLE_JOB_CPUS: '32', BIFFIX_SINGLE_JOB_TASK_MEMORY_MIB: '59392'])
+        final effective = new ExecutorConfig(config.executor)
+
+        then:
+        config.process.executor == 'local'
+        LocalPollingMonitor.configCpus(effective, 'local') == 37
+        LocalPollingMonitor.configMem(effective, 'local') == 59392L * 1024L * 1024L
     }
 
     def "preview without a single-job allocation does not change executor resource budgets"() {

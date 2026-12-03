@@ -63,8 +63,11 @@
 #                             the project's run role, with the host's instance store at /scratch
 #                             and /dev/fuse; it needs no worker queue, no job definition map and no
 #                             SNAKEMAKE_AWS_BATCH_JOB_ROLE. Then also, required (78 without):
-#   BIFFIX_SINGLE_JOB_CPUS  - the vCPUs the job was given (its whole host's): the engine runs
-#                             its tasks within them
+#   BIFFIX_SINGLE_JOB_CPUS  - the vCPUs the job was given (its whole host's): Snakemake's --cores
+#                             (the threads its jobs use at once), and the CPUs Nextflow's local
+#                             executor may hand out, unless the pipeline sets its own
+#                             executor.cpus or $local.cpus, which may be higher (its tasks then
+#                             share the cores)
 #   BIFFIX_SINGLE_JOB_MEMORY_MIB - the memory the job was given, MiB: the engine's tasks get it less
 #                             a reserve for the engine itself, and must get at least 1 GiB (78)
 #                             A single-job run never resumes (BIFFIX_RESUME=1 is refused, 78): a

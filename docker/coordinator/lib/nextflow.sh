@@ -139,8 +139,10 @@ run_nextflow() {
   local task_memory=""
   if is_single_job; then
     task_memory=$SJ_TASK_MEMORY_MIB
-    # nf-biffix bounds the effective local pool after workflow config merge, including $local
-    # overrides. Pass the computed task budget, not the allocation before the JVM reserve.
+    # nf-biffix bounds the effective local pool's memory after workflow config merge, including
+    # $local overrides, and keeps a workflow's own CPU count (more than the host's vCPUs lets
+    # running tasks request more CPUs in total, sharing the cores). Pass the computed task budget,
+    # not the allocation before the JVM reserve.
     export BIFFIX_SINGLE_JOB_CPUS="$SJ_CPUS"
     export BIFFIX_SINGLE_JOB_TASK_MEMORY_MIB="$task_memory"
     export NXF_OPTS="${NXF_OPTS:+$NXF_OPTS }-Xmx${SJ_JVM_HEAP_MIB}m"

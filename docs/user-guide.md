@@ -675,11 +675,17 @@ Things to know:
   Alpine-only image (BusyBox `sh`) fails.
 - **No per-task CPU or memory limit.** Only the job's own limit applies. The engine is given the
   host's size less what it needs itself (Nextflow's `executor.cpus`/`memory` and
-  `process.resourceLimits`, as defaults the pipeline's own settings override; Snakemake's
-  `--cores` and `mem_mb`, which bound the threads and the memory of the jobs running at once, a
-  group job counting as the width Snakemake reserves for it; what Snakemake keeps includes about
-  160 MiB a vCPU for the Snakemake each job runs, though a group job's Snakemake starts another for
-  each `run:` or `shadow:` job in it, which that does not cover), and tasks that run in an image
+  `process.resourceLimits`, as defaults the pipeline's own settings override, except that the
+  local executor's memory never exceeds the host's less the engine's own reserve; a pipeline that
+  sets `executor.cpus` above the host's vCPUs keeps it, so running tasks may request more CPUs in
+  total than the host has and share its cores, which the run's log notes, though a positive
+  Nextflow `executor.queueSize` (by default the host's vCPUs; 0 sets no limit) still caps how many
+  run at once; a version whose recorded runtime has nf-biffix 0.8.1 or earlier still caps the CPUs
+  at the host's vCPUs, until it is re-registered; Snakemake's `--cores` and `mem_mb`, which bound
+  the threads and the memory of the jobs running at once, a group job counting as the width
+  Snakemake reserves for it; what Snakemake keeps includes about 160 MiB a vCPU for the Snakemake
+  each job runs, though a group job's Snakemake starts another for each `run:` or `shadow:` job in
+  it, which that does not cover), and tasks that run in an image
   run at a higher OOM score than the engine, so when memory runs out the kernel prefers to stop
   such a task, which the engine can retry. That is a preference, not a guarantee (it weighs each
   process's memory use too): it can still pick the engine, which ends the run. A task with no
